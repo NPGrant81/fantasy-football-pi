@@ -3,6 +3,23 @@ Pull request test branch: feature/tests-ci
 > Historical snapshot: This file records point-in-time PR and issue close-out notes.
 > For current state, use GitHub PR/issue threads and `docs/ISSUE_STATUS.md` as canonical sources.
 
+## PR #558 Copilot Feedback
+
+- Review requested: 2026-12-05; GitHub accepted the request.
+- Threads opened: 0 at publication; threads resolved: 0.
+- Follow-up commits: none for review feedback at publication.
+- Package commit: `455406c`, on `chore/dependency-refresh-2026-12`.
+- Scope: compatibility-tested dependency/JWT upgrades, blocking audits,
+  SQLAlchemy Core archive DML, PostgreSQL recovery client alignment, owned E2E
+  lifecycle, refresh regressions, and development-only automation safeguards.
+- Local validation: 1,094 backend/ETL/workflow tests, 146 real PostgreSQL
+  migration/recovery checks, 399 Vitest tests, five Node lifecycle tests,
+  11 Chrome E2E tests, clean installs, and clean dependency/Bandit gates.
+- Residual risk: hosted checks and the requested review are pending at
+  publication. Existing lint/deprecation debt and non-security major upgrades
+  remain documented. No merge or deployment has occurred; historical cleanup
+  work remains preserved in its stash.
+
 ## PR #555 Copilot Feedback
 
 - Review received: 2026-11-01.
