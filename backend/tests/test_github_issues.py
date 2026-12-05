@@ -1,4 +1,7 @@
 import pytest
+import jwt
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 from utils import github_issues
 
@@ -26,6 +29,19 @@ REPORT_PAYLOAD = {
     "email": "test@example.com",
     "created_at": "2026-03-08T00:00:00",
 }
+
+
+def test_github_app_assertion_preserves_rs256_signing():
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode("ascii")
+    token = github_issues._get_app_jwt("12345", pem)
+    payload = jwt.decode(token, key.public_key(), algorithms=["RS256"])
+    assert payload["iss"] == "12345"
+    assert payload["exp"] - payload["iat"] == 600
 
 
 def test_create_bug_issue_uses_pat_as_primary(monkeypatch):

@@ -246,6 +246,10 @@ lanes:
     description: Security hardening and auth guardrail tests
     runner: .venv/bin/pytest backend/tests/
     files:
+      - file: backend/tests/test_check_dependencies.py
+        domain: security
+        status: active
+        notes: "Audit findings, tool errors, malformed results, bounded execution and failure reports"
       - file: backend/tests/test_security_hardening.py
         domain: security
         status: active
@@ -283,6 +287,7 @@ lanes:
       - file: etl/test_etl_pipeline.py
         domain: etl
         status: active
+        notes: "Live extraction/database writes require FFPI_RUN_LIVE_ETL_TESTS=1; not part of offline validation"
       - file: etl/test_etl_utils.py
         domain: etl
         status: active
@@ -544,6 +549,10 @@ lanes:
     description: End-to-end browser tests
     runner: cd frontend && npx cypress run
     files:
+      - file: frontend/cypress/e2e/mermaid_rendering.spec.js
+        domain: dependency-compatibility
+        status: active
+        notes: "Real browser SVG rendering after the Mermaid major upgrade; no renderer mock"
       - file: frontend/cypress/e2e/accessibility_smoke.spec.js
         domain: accessibility
         status: active
@@ -582,3 +591,12 @@ lanes:
         domain: dev-tooling
         status: active
         notes: Tests scripts/setup-hooks.sh and .githooks/pre-push (#373)
+
+  frontend-tooling:
+    description: Owned E2E server lifecycle and failure propagation
+    runner: npm --prefix frontend run test:e2e-runner
+    files:
+      - file: frontend/scripts/run-e2e.test.mjs
+        domain: dev-tooling
+        status: active
+        notes: "Node test runner, not jsdom/Vitest; also required in CI"

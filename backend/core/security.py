@@ -5,7 +5,8 @@ import secrets
 from datetime import datetime, timedelta, timezone # 1.1.1 Use timezone-aware datetime
 from typing import Optional
 from uuid import uuid4
-from jose import JWTError, jwt
+import jwt
+from jwt import InvalidTokenError
 from passlib.context import CryptContext
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
@@ -170,7 +171,10 @@ def choose_auth_token(cookie_token: Optional[str], bearer_token: Optional[str]) 
 
 
 def decode_access_token(auth_token: str) -> dict:
-    return jwt.decode(auth_token, SECRET_KEY, algorithms=[ALGORITHM])
+    return jwt.decode(
+        auth_token, SECRET_KEY, algorithms=[ALGORITHM],
+        options={"require": ["exp", "sub", "jti"]},
+    )
 
 
 def prune_expired_revoked_tokens(db: Session, force: bool = False) -> int:
@@ -228,7 +232,7 @@ async def get_current_user(
             revoked = db.query(models.RevokedToken).filter(models.RevokedToken.jti == jti).first()
             if revoked:
                 raise credentials_exception
-    except JWTError:
+    except InvalidTokenError:
         raise credentials_exception
 
     prune_expired_revoked_tokens(db)
@@ -353,7 +357,7 @@ def revoke_access_token(db: Session, access_token: str) -> None:
             except IntegrityError:
                 # Duplicate revoke attempts are safe to ignore.
                 db.rollback()
-    except (JWTError, ValueError):
+    except (InvalidTokenError, ValueError):
         # Token is malformed or already expired, skip revocation
         pass
 

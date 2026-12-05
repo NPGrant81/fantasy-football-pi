@@ -117,6 +117,9 @@ $env:FRONTEND_PORT = "5174"
 
 Frontend testing & local run
 
+- Use Node.js 24 LTS (minimum 22.12.0); the updated Vite/Mermaid toolchain
+  does not support Node.js 20.
+
 - Install dependencies and run dev server:
 
 ```bash
@@ -132,6 +135,19 @@ cd frontend
 npm ci
 npm test
 ```
+
+- Run browser tests against a disposable, loopback-only frontend server:
+
+```bash
+cd frontend
+npm run e2e -- --browser chrome
+```
+
+The runner owns and closes the Vite server, avoids occupied ports, and returns
+the actual Cypress exit code. An explicit `E2E_PORT` uses only that port.
+Live ETL smoke tests are separate: they contact real providers and write to
+the configured database, so pytest runs them only with
+`FFPI_RUN_LIVE_ETL_TESTS=1`. Do not enable them for offline dependency validation.
 
 Backend testing & local run
 
@@ -307,8 +323,9 @@ repo ships with a helper script and a scheduled check:
 python backend/scripts/check_dependencies.py
 ```
 
-The script reports outdated packages and runs `pip audit` for known
-vulnerabilities; it also writes a summary to `dependency-report.md`.
+Install `pip-audit` in the active environment before running the script. It
+reports outdated packages and known vulnerabilities and writes a summary to
+`backend/dependency-report.md`. Use `--lock-file` to include the backend lock.
 
 Automation is provided via `.github/workflows/dependency-check.yml`, which runs
 the helper on the first of every month (and on demand). The workflow fails if

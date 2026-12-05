@@ -8,7 +8,7 @@ import time
 from collections import deque
 from threading import Lock
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
-from jose import JWTError
+from jwt import InvalidTokenError
 import pandas as pd
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
@@ -109,7 +109,7 @@ def _get_websocket_user(websocket: WebSocket, db: Session):
         jti = payload.get("jti")
         if not username or not jti:
             return None
-    except JWTError:
+    except InvalidTokenError:
         return None
     except ValueError:
         return None

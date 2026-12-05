@@ -10,6 +10,7 @@ from alembic.config import Config
 from sqlalchemy import (
     Column,
     Integer,
+    JSON,
     MetaData,
     String,
     Table,
@@ -1480,6 +1481,36 @@ def legacy_cli_engine():
                 "WITH (FORCE)"
             )
         admin.dispose()
+
+
+@pytest.mark.parametrize("mutation", [None, "changed", "missing", "extra"])
+def test_reconciliation_archive_preserves_exact_rows_with_quoted_identifiers(legacy_cli_engine, mutation):
+    name = 'archive_probe"; DROP TABLE scoring_rules;--'
+    rows = [{"id": 1, "payload": {"note": "owner's data"}}, {"id": 2, "payload": {"value": [1, 2]}}]
+    source = Table(name, MetaData(), Column("id", Integer, primary_key=True), Column("payload", JSON), schema="public")
+    with legacy_cli_engine.begin() as connection:
+        connection.execute(CreateSchema(ARCHIVE_SCHEMA))
+        source.create(connection)
+        connection.execute(source.insert(), rows)
+        bridge._archive_reconciliation_data(connection, {name})
+        archive = Table(
+            f"reconcile_{name}", MetaData(), schema=ARCHIVE_SCHEMA,
+            autoload_with=connection, resolve_fks=False,
+        )
+        assert connection.execute(archive.select().order_by(archive.c.id)).mappings().all() == rows
+        if mutation == "changed":
+            connection.execute(archive.update().where(archive.c.id == 1).values(payload={"note": "changed"}))
+        elif mutation == "missing":
+            connection.execute(archive.delete().where(archive.c.id == 1))
+        elif mutation == "extra":
+            connection.execute(archive.insert().values(id=3, payload={}))
+        if mutation is None:
+            bridge._archive_reconciliation_data(connection, {name})
+        else:
+            with pytest.raises(RuntimeError, match="exactly match"):
+                bridge._archive_reconciliation_data(connection, {name})
+        assert connection.execute(source.select().order_by(source.c.id)).mappings().all() == rows
+        assert inspect(connection).has_table("scoring_rules")
 
 
 @pytest.mark.parametrize("interruption", ["preparation", "revision_0001"])

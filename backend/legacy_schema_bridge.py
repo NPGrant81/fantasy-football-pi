@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -131,6 +130,12 @@ def _quoted(connection: Connection, identifier: str) -> str:
 
 def _qualified(connection: Connection, schema: str, identifier: str) -> str:
     return f"{_quoted(connection, schema)}.{_quoted(connection, identifier)}"
+
+
+def _table(connection: Connection, schema: str, name: str) -> sa.Table:
+    return sa.Table(
+        name, sa.MetaData(), schema=schema, autoload_with=connection, resolve_fks=False
+    )
 
 
 def _normalize_schema_expression(value: object, schema: str) -> object:
@@ -470,9 +475,7 @@ def _row_counts(connection: Connection, schema: str) -> tuple[tuple[str, int], .
         (
             table_name,
             connection.execute(
-                text(
-                    f"SELECT count(*) FROM {_qualified(connection, schema, table_name)}"
-                )
+                sa.select(sa.func.count()).select_from(_table(connection, schema, table_name))
             ).scalar_one(),
         )
         for table_name in sorted(LEGACY_TABLES)
@@ -516,39 +519,39 @@ def _archive_reconciliation_data(
     inspector = inspect(connection)
     archive_tables = set(inspector.get_table_names(schema=ARCHIVE_SCHEMA))
     for table_name in sorted(table_names):
-        source_table = _qualified(connection, LEGACY_SCHEMA, table_name)
+        source_name = _qualified(connection, LEGACY_SCHEMA, table_name)
+        source_table = _table(connection, LEGACY_SCHEMA, table_name)
         archive_table_name = f"reconcile_{table_name}"
-        archive_table = _qualified(connection, ARCHIVE_SCHEMA, archive_table_name)
+        archive_name = _qualified(connection, ARCHIVE_SCHEMA, archive_table_name)
         source_rows = connection.execute(
-            text(f"SELECT count(*) FROM {source_table}")
+            sa.select(sa.func.count()).select_from(source_table)
         ).scalar_one()
         if not source_rows:
             continue
         if archive_table_name not in archive_tables:
             connection.exec_driver_sql(
-                f"CREATE TABLE {archive_table} " f"(LIKE {source_table} INCLUDING ALL)"
+                f"CREATE TABLE {archive_name} (LIKE {source_name} INCLUDING ALL)"
             )
-            connection.exec_driver_sql(
-                f"INSERT INTO {archive_table} SELECT * FROM {source_table}"
+            archive_table = _table(connection, ARCHIVE_SCHEMA, archive_table_name)
+            connection.execute(
+                archive_table.insert().from_select(
+                    [column.name for column in source_table.c], sa.select(source_table)
+                )
             )
+        else:
+            archive_table = _table(connection, ARCHIVE_SCHEMA, archive_table_name)
         archived_rows = connection.execute(
-            text(f"SELECT count(*) FROM {archive_table}")
+            sa.select(sa.func.count()).select_from(archive_table)
         ).scalar_one()
-        source_alias = _quoted(connection, "source_row")
-        archive_alias = _quoted(connection, "archive_row")
+        source_alias = source_table.alias("source_row")
+        archive_alias = archive_table.alias("archive_row")
+        source_json = sa.select(sa.func.to_jsonb(source_alias.table_valued()))
+        archive_json = sa.select(sa.func.to_jsonb(archive_alias.table_valued()))
+        differences = sa.union_all(
+            source_json.except_(archive_json), archive_json.except_(source_json)
+        )
         rows_differ = connection.execute(
-            text(
-                "SELECT EXISTS ("
-                f"(SELECT to_jsonb({source_alias}) FROM {source_table} "
-                f"AS {source_alias} EXCEPT "
-                f"SELECT to_jsonb({archive_alias}) FROM {archive_table} "
-                f"AS {archive_alias}) UNION ALL "
-                f"(SELECT to_jsonb({archive_alias}) FROM {archive_table} "
-                f"AS {archive_alias} EXCEPT "
-                f"SELECT to_jsonb({source_alias}) FROM {source_table} "
-                f"AS {source_alias})"
-                ")"
-            )
+            sa.select(differences.exists())
         ).scalar_one()
         if archived_rows != source_rows or rows_differ:
             raise RuntimeError(
@@ -776,12 +779,11 @@ def _existing_adoption_state(connection: Connection) -> tuple[str, str] | None:
             f"Archive schema {ARCHIVE_SCHEMA!r} exists without adoption state; "
             "refusing to alter either schema."
         )
-    state_table = _qualified(connection, ARCHIVE_SCHEMA, STATE_TABLE)
+    state_table = _table(connection, ARCHIVE_SCHEMA, STATE_TABLE)
     state = connection.execute(
-        text(
-            f"SELECT source_fingerprint, phase FROM {state_table} "
-            "ORDER BY created_at DESC LIMIT 1"
-        )
+        sa.select(state_table.c.source_fingerprint, state_table.c.phase)
+        .order_by(state_table.c.created_at.desc())
+        .limit(1)
     ).one_or_none()
     expected_fingerprint = hashlib.sha256(LEGACY_FIXTURE.read_bytes()).hexdigest()
     if (
@@ -805,9 +807,9 @@ def _resumable_report(
     connection: Connection,
     state: tuple[str, str],
 ) -> LegacyAdoptionReport:
-    scoring_rules = _qualified(connection, ARCHIVE_SCHEMA, "scoring_rules")
+    scoring_rules = _table(connection, ARCHIVE_SCHEMA, "scoring_rules")
     scoring_rule_rows = connection.execute(
-        text(f"SELECT count(*) FROM {scoring_rules}")
+        sa.select(sa.func.count()).select_from(scoring_rules)
     ).scalar_one()
     division_groups = _division_group_count(connection, ARCHIVE_SCHEMA)
     return LegacyAdoptionReport(
@@ -843,9 +845,11 @@ def _require_public_creation_schema(connection: Connection) -> None:
 
 
 def _validate_lineup_fields(connection: Connection, schema: str) -> None:
-    table = _qualified(connection, schema, "lineup_submissions")
+    table = _table(connection, schema, "lineup_submissions")
     invalid_rows = connection.execute(
-        text(f"SELECT count(*) FROM {table} WHERE season IS NULL OR week IS NULL")
+        sa.select(sa.func.count()).select_from(table).where(
+            sa.or_(table.c.season.is_(None), table.c.week.is_(None))
+        )
     ).scalar_one()
     if invalid_rows:
         raise RuntimeError(
@@ -859,16 +863,19 @@ def _validate_scoring_rule_mapping(
     schema: str,
     scoring_mappings: tuple[LegacyScoringMapping, ...],
 ) -> int:
-    scoring_rules = _qualified(connection, schema, "scoring_rules")
+    scoring_rules = _table(connection, schema, "scoring_rules")
+    points = sa.cast(scoring_rules.c.points, sa.Numeric())
     invalid_rows = connection.execute(
-        text(
-            f"SELECT count(*) FROM {scoring_rules} "
-            "WHERE league_id IS NULL "
-            "OR category IS NULL OR BTRIM(category) = '' "
-            "OR points IS NULL "
-            "OR points::numeric < -99999999.99 "
-            "OR points::numeric > 99999999.99 "
-            "OR points::numeric <> ROUND(points::numeric, 2)"
+        sa.select(sa.func.count()).select_from(scoring_rules).where(
+            sa.or_(
+                scoring_rules.c.league_id.is_(None),
+                scoring_rules.c.category.is_(None),
+                sa.func.btrim(scoring_rules.c.category) == "",
+                scoring_rules.c.points.is_(None),
+                points < Decimal("-99999999.99"),
+                points > Decimal("99999999.99"),
+                points != sa.func.round(points, 2),
+            )
         )
     ).scalar_one()
     if invalid_rows:
@@ -877,7 +884,9 @@ def _validate_scoring_rule_mapping(
             "league, category, and losslessly representable points must "
             "be present. Source data remains unchanged."
         )
-    rows = connection.execute(text(f"SELECT id, category FROM {scoring_rules}")).all()
+    rows = connection.execute(
+        sa.select(scoring_rules.c.id, scoring_rules.c.category)
+    ).all()
     mapping_ids = [mapping.rule_id for mapping in scoring_mappings]
     if len(mapping_ids) != len(set(mapping_ids)) or set(mapping_ids) != {
         row.id for row in rows
@@ -904,15 +913,16 @@ def _validate_scoring_rule_mapping(
 
 
 def _division_group_count(connection: Connection, schema: str) -> int:
-    users = _qualified(connection, schema, "users")
+    users = _table(connection, schema, "users")
+    division = sa.func.btrim(users.c.division)
+    groups = (
+        sa.select(users.c.league_id, division)
+        .where(sa.func.nullif(division, "").is_not(None))
+        .group_by(users.c.league_id, division)
+        .subquery("legacy_division_groups")
+    )
     return connection.execute(
-        text(
-            f"SELECT count(*) FROM ("
-            f"SELECT league_id, BTRIM(division) FROM {users} "
-            "WHERE NULLIF(BTRIM(division), '') IS NOT NULL "
-            "GROUP BY league_id, BTRIM(division)"
-            ") AS legacy_division_groups"
-        )
+        sa.select(sa.func.count()).select_from(groups)
     ).scalar_one()
 
 
@@ -966,16 +976,20 @@ def prepare_legacy_schema(
         connection.execute(CreateSchema(ARCHIVE_SCHEMA))
 
         for table_name in sorted(LEGACY_TABLES):
-            source_table = _qualified(connection, source_schema, table_name)
-            archive_table = _qualified(connection, ARCHIVE_SCHEMA, table_name)
+            source_name = _qualified(connection, source_schema, table_name)
+            archive_name = _qualified(connection, ARCHIVE_SCHEMA, table_name)
             connection.exec_driver_sql(
-                f"CREATE TABLE {archive_table} (LIKE {source_table} INCLUDING ALL)"
+                f"CREATE TABLE {archive_name} (LIKE {source_name} INCLUDING ALL)"
             )
-            connection.exec_driver_sql(
-                f"INSERT INTO {archive_table} SELECT * FROM {source_table}"
+            source_table = _table(connection, source_schema, table_name)
+            archive_table = _table(connection, ARCHIVE_SCHEMA, table_name)
+            connection.execute(
+                archive_table.insert().from_select(
+                    [column.name for column in source_table.c], sa.select(source_table)
+                )
             )
             archived_rows = connection.execute(
-                text(f"SELECT count(*) FROM {archive_table}")
+                sa.select(sa.func.count()).select_from(archive_table)
             ).scalar_one()
             expected_rows = dict(row_counts)[table_name]
             if archived_rows != expected_rows:
@@ -1014,12 +1028,9 @@ def prepare_legacy_schema(
             "phase TEXT NOT NULL, "
             "created_at TIMESTAMPTZ NOT NULL DEFAULT now())"
         )
+        state_table = _table(connection, ARCHIVE_SCHEMA, STATE_TABLE)
         connection.execute(
-            text(
-                f"INSERT INTO {_qualified(connection, ARCHIVE_SCHEMA, STATE_TABLE)} "
-                "(source_fingerprint, phase) VALUES (:fingerprint, 'prepared')"
-            ),
-            {"fingerprint": source_fingerprint},
+            state_table.insert().values(source_fingerprint=source_fingerprint, phase="prepared")
         )
 
         for column in (
@@ -1047,26 +1058,20 @@ def prepare_legacy_schema(
         ):
             operations.add_column("scoring_rules", column)
 
-        scoring_rules = _qualified(connection, source_schema, "scoring_rules")
+        scoring_rules = _table(connection, source_schema, "scoring_rules")
         for mapping in scoring_mappings:
             connection.execute(
-                text(
-                    f"UPDATE {scoring_rules} SET "
-                    "event_name = :event_name, range_min = :range_min, "
-                    "range_max = :range_max, point_value = points::numeric, "
-                    "calculation_type = :calculation_type, "
-                    "applicable_positions = CAST(:positions AS json), "
-                    "position_ids = '[]'::json, source = 'custom', is_active = TRUE "
-                    "WHERE id = :rule_id"
+                scoring_rules.update().where(scoring_rules.c.id == mapping.rule_id).values(
+                    event_name=mapping.event_name,
+                    range_min=mapping.range_min,
+                    range_max=mapping.range_max,
+                    point_value=sa.cast(scoring_rules.c.points, sa.Numeric()),
+                    calculation_type=mapping.calculation_type,
+                    applicable_positions=mapping.applicable_positions,
+                    position_ids=[],
+                    source="custom",
+                    is_active=True,
                 ),
-                {
-                    "rule_id": mapping.rule_id,
-                    "event_name": mapping.event_name,
-                    "range_min": mapping.range_min,
-                    "range_max": mapping.range_max,
-                    "calculation_type": mapping.calculation_type,
-                    "positions": json.dumps(mapping.applicable_positions),
-                },
             )
         for column_name in (
             "league_id",
@@ -1115,22 +1120,21 @@ def prepare_legacy_schema(
             ["id"],
         )
 
-        users = _qualified(connection, source_schema, "users")
-        divisions = _qualified(connection, source_schema, "divisions")
+        users = _table(connection, source_schema, "users")
+        divisions = _table(connection, source_schema, "divisions")
+        division_name = sa.func.btrim(users.c.division)
         connection.execute(
-            text(
-                f"INSERT INTO {divisions} (league_id, name, order_index) "
-                f"SELECT DISTINCT league_id, BTRIM(division), 0 FROM {users} "
-                "WHERE NULLIF(BTRIM(division), '') IS NOT NULL"
+            divisions.insert().from_select(
+                ["league_id", "name", "order_index"],
+                sa.select(users.c.league_id, division_name, sa.literal(0))
+                .where(sa.func.nullif(division_name, "").is_not(None))
+                .distinct(),
             )
         )
         connection.execute(
-            text(
-                f"UPDATE {users} AS legacy_user "
-                "SET division_id = division.id "
-                f"FROM {divisions} AS division "
-                "WHERE legacy_user.league_id IS NOT DISTINCT FROM division.league_id "
-                "AND BTRIM(legacy_user.division) = division.name"
+            users.update().values(division_id=divisions.c.id).where(
+                users.c.league_id.is_not_distinct_from(divisions.c.league_id),
+                division_name == divisions.c.name,
             )
         )
         operations.drop_column("users", "division")
@@ -1149,12 +1153,11 @@ def prepare_legacy_schema(
 def finalize_legacy_schema_adoption(engine: Engine) -> None:
     with engine.begin() as connection:
         _require_public_creation_schema(connection)
-        state_table = _qualified(connection, ARCHIVE_SCHEMA, STATE_TABLE)
+        state_table = _table(connection, ARCHIVE_SCHEMA, STATE_TABLE)
         state = connection.execute(
-            text(
-                f"SELECT source_fingerprint, phase FROM {state_table} "
-                "ORDER BY created_at DESC LIMIT 1"
-            )
+            sa.select(state_table.c.source_fingerprint, state_table.c.phase)
+            .order_by(state_table.c.created_at.desc())
+            .limit(1)
         ).one_or_none()
         if state is None or state.phase not in {"prepared", "complete"}:
             raise RuntimeError(
@@ -1168,9 +1171,7 @@ def finalize_legacy_schema_adoption(engine: Engine) -> None:
         connection.execute(text("DROP TYPE IF EXISTS calc_type"))
         connection.execute(text("DROP TYPE IF EXISTS scoring_category"))
         connection.execute(
-            text(
-                f"UPDATE {state_table} SET phase = 'complete' "
-                "WHERE source_fingerprint = :fingerprint"
-            ),
-            {"fingerprint": state.source_fingerprint},
+            state_table.update()
+            .where(state_table.c.source_fingerprint == state.source_fingerprint)
+            .values(phase="complete")
         )

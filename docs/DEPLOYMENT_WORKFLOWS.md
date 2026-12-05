@@ -70,7 +70,9 @@ Production:
 - `PROD_DEPLOY_KNOWN_HOST` (single `known_hosts` line for the production host)
 
 Roster sync workflow (`.github/workflows/sync-rosters.yml`) uses the production deploy secrets above,
-including `PROD_DEPLOY_KNOWN_HOST`.
+including `PROD_DEPLOY_KNOWN_HOST`. It is manual-only until production is ready.
+Restore its Tuesday and Friday 06:00 UTC schedules after production is connected
+and its configuration has been validated.
 
 Optional notifications:
 
@@ -87,7 +89,9 @@ Weekly source precheck workflow (`.github/workflows/source-prechecks.yml`):
 
 Deployment secrets precheck workflow (`.github/workflows/deployment-secrets-precheck.yml`):
 
-- Runs daily on a schedule and on manual dispatch
+- Runs on manual dispatch only until the deployment environments are ready;
+  this pauses the scheduled staging check as well as the production check
+- Restore its daily 05:15 UTC schedule when ready
 - Verifies configuration immediately from the shared integration contract
 - Fails when an enabled environment is incomplete
 - Reports disabled environments as `NOT_CONFIGURED`
