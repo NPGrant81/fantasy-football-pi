@@ -117,8 +117,8 @@ $env:FRONTEND_PORT = "5174"
 
 Frontend testing & local run
 
-- Use Node.js 24 LTS (minimum 22.12.0); the updated Vite/Mermaid toolchain
-  does not support Node.js 20.
+- Use Node.js 24 LTS or Node.js 22.13.0+ within the Node 22 release line.
+  The updated Vite/Mermaid/jsdom toolchain does not support Node.js 20 or 23.
 
 - Install dependencies and run dev server:
 

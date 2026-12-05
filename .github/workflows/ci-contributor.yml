@@ -62,11 +62,11 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v6
         with:
-          node-version: '20'
+          node-version: '24'
       - name: Install frontend dependencies
         run: |
           cd frontend
-          npm ci
+          npm ci --legacy-peer-deps
       - name: Run lint
         run: |
           cd frontend
@@ -83,11 +83,13 @@ jobs:
     needs: frontend-tests
     steps:
       - uses: actions/checkout@v7
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
       - name: Start dev server and run E2E
         run: |
           cd frontend
-          npm ci
-          npm start & # runs dev server in background (ensure non-blocking)
-          sleep 10
+          npm ci --legacy-peer-deps
           npm run e2e
 

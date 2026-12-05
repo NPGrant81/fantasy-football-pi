@@ -9,6 +9,10 @@ Pull request test branch: feature/tests-ci
 - Threads opened: 0 at publication; threads resolved: 0.
 - Follow-up commits: none for review feedback at publication.
 - Package commit: `455406c`, on `chore/dependency-refresh-2026-12`.
+- Hosted follow-up: the backend job could not locate `postgresql-client-15`
+  in Ubuntu's default repository. Configure PostgreSQL's official PGDG repository
+  with a verified signing-key fingerprint and scoped `signed-by` before installing
+  the matching client. The version/restore guards remain enforced.
 - Scope: compatibility-tested dependency/JWT upgrades, blocking audits,
   SQLAlchemy Core archive DML, PostgreSQL recovery client alignment, owned E2E
   lifecycle, refresh regressions, and development-only automation safeguards.

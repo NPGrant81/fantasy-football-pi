@@ -170,6 +170,16 @@ jobs:
       - name: Align PostgreSQL recovery clients with test server
         run: |
           sudo apt-get update
+          sudo apt-get install --yes ca-certificates curl gnupg
+          sudo install -d -m 0755 /usr/share/postgresql-common/pgdg
+          curl --fail --silent --show-error --location https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            | sudo tee /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc > /dev/null
+          gpg --show-keys --with-colons /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            | grep -F 'fpr:::::::::B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8:'
+          . /etc/os-release
+          printf '%s\n' "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update
           sudo apt-get install --yes postgresql-client-15
           echo "/usr/lib/postgresql/15/bin" >> "$GITHUB_PATH"
           /usr/lib/postgresql/15/bin/pg_dump --version | grep -E 'PostgreSQL\) 15\.'

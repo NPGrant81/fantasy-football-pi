@@ -6,6 +6,11 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from packaging.requirements import InvalidRequirement, Requirement
+from packaging.utils import canonicalize_name
+from packaging.version import InvalidVersion, Version
 
 ROOT = Path(__file__).parent.parent
 LOCK = ROOT / "requirements-lock.txt"
@@ -45,9 +50,36 @@ def list_outdated():
 
 def run_audit(lock_file=None):
     cmd = [sys.executable, "-m", "pip_audit", "--format=json", "--progress-spinner=off"]
+    expected = None
     if lock_file is not None:
-        cmd.extend(["--requirement", str(lock_file), "--no-deps"])
-    data = run_json(cmd, {0, 1})
+        expected = {}
+        inventory = []
+        for number, raw in enumerate(Path(lock_file).read_text(encoding="utf-8").splitlines(), 1):
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            try:
+                requirement = Requirement(line)
+                pins = list(requirement.specifier)
+                if requirement.url or requirement.extras or len(pins) != 1 or pins[0].operator != "==":
+                    raise RuntimeError(f"{lock_file}:{number} must contain one exact package pin")
+                version = Version(pins[0].version)
+            except (InvalidRequirement, InvalidVersion) as exc:
+                raise RuntimeError(f"{lock_file}:{number} contains an invalid package pin") from exc
+            name = canonicalize_name(requirement.name)
+            if name in expected:
+                raise RuntimeError(f"{lock_file}:{number} contains duplicate pin {name}")
+            expected[name] = version
+            inventory.append(f"{requirement.name}=={pins[0].version}")
+        if not expected:
+            raise RuntimeError(f"{lock_file} contains no package pins to audit")
+        with TemporaryDirectory(prefix="ffpi-lock-audit-") as directory:
+            audit_file = Path(directory) / "requirements.txt"
+            audit_file.write_text("\n".join(inventory) + "\n", encoding="utf-8")
+            cmd.extend(["--requirement", str(audit_file), "--no-deps", "--disable-pip"])
+            data = run_json(cmd, {0, 1})
+    else:
+        data = run_json(cmd, {0, 1})
     if not isinstance(data, dict) or not isinstance(data.get("dependencies"), list):
         raise RuntimeError("pip-audit returned an unexpected JSON structure")
     for package in data["dependencies"]:
@@ -66,6 +98,24 @@ def run_audit(lock_file=None):
                 or any(not isinstance(version, str) for version in vulnerability["fix_versions"])
             ):
                 raise RuntimeError(f"pip-audit returned a malformed advisory for {package['name']}")
+    if expected is not None:
+        reported = {}
+        for package in data["dependencies"]:
+            name = canonicalize_name(package["name"])
+            if name in reported:
+                raise RuntimeError(f"pip-audit returned duplicate package {name}")
+            try:
+                reported[name] = Version(package["version"])
+            except InvalidVersion as exc:
+                raise RuntimeError(f"pip-audit returned an invalid version for {name}") from exc
+        missing = sorted(expected.keys() - reported.keys())
+        unexpected = sorted(reported.keys() - expected.keys())
+        mismatched = sorted(name for name in expected.keys() & reported.keys() if expected[name] != reported[name])
+        if missing or unexpected or mismatched:
+            raise RuntimeError(
+                f"pip-audit lock inventory mismatch: missing={missing}, unexpected={unexpected}, "
+                f"wrong_version={mismatched}"
+            )
     return [package for package in data["dependencies"] if package.get("vulns")]
 
 

@@ -15,6 +15,9 @@ Governance Tracker: [Issue #156](https://github.com/NPGrant81/fantasy-football-p
   Audit subprocesses have a five-minute timeout; skipped/malformed results
   are errors, not clean audits. Failure reports replace stale success reports.
   Pass `--lock-file` to audit every pinned backend lock entry as well.
+  The lock audit uses a temporary marker-free inventory with platform resolution
+  disabled, and verifies every expected package/version appears exactly once.
+  Installation markers remain unchanged in the checked-in lock.
 - **backend/scripts/validate_requirements_lock.py** – strict guard that fails
   when `requirements.txt` contains unpinned, duplicate, or conflicting package
   declarations. It also validates lock-file hygiene and supports
@@ -116,7 +119,8 @@ outdated packages before they age too far behind.
   introduced in 7.1 can be reviewed and addressed. ESLint 9 is unsupported;
   upgrading the lint toolchain requires a separate migration.
 - Mermaid 12 replaces the vulnerable Mermaid/KaTeX dependency chain. Frontend
-  development requires Node.js >=22.12.0; CI uses Node.js 24. The real Chrome
+  development requires Node.js `^22.13.0 || >=24.0.0` to support jsdom as well;
+  internal and fork CI use Node.js 24. The real Chrome
   SVG-rendering smoke test complements mocked component tests.
 - CI installs from pinned `requirements.txt` and validates dependency hygiene
   before installation; strict lock comparison is available for controlled
@@ -147,7 +151,10 @@ remains deliberately pinned for the existing serving contract.
   safeguards remain intact. Bandit no longer reports medium/high findings
   at the workflow's existing `-ll` threshold; no blanket exclusions were added.
 - CI keeps PostgreSQL 15 and installs matching PostgreSQL 15 dump/restore
-  clients. The exact hosted Linux workflow still requires validation after push;
+  clients from PostgreSQL's official PGDG repository. The signing key fingerprint
+  is verified and scoped with `signed-by`; Ubuntu's default repository does not
+  necessarily provide the requested older client major. The exact hosted Linux
+  workflow still requires validation after push;
   the local PostgreSQL 18 drill does not certify that runner environment.
 - Frontend: clean npm installation, lint/theme/typecheck/build, 399 Vitest
   tests, five Node lifecycle tests, and 11 Chrome E2E tests passed. The refresh
