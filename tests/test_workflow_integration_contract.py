@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 
 from scripts import validate_workflow_integration as validator
 
@@ -236,6 +237,16 @@ def test_roster_sync_accepts_only_confirmed_completion_marker():
     assert 'grep -Fq "NFL Reality Sync Complete."' in workflow
     assert "if completed is False:" in workflow
     assert 'echo "executed=true" >> "$GITHUB_OUTPUT"' in workflow
+
+
+@pytest.mark.parametrize(
+    "filename", ["deployment-secrets-precheck.yml", "sync-rosters.yml"]
+)
+def test_unconnected_production_workflows_are_manual_only(filename):
+    workflow_path = validator.ROOT / ".github" / "workflows" / filename
+    workflow = yaml.load(workflow_path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    assert "workflow_dispatch" in workflow["on"]
+    assert "schedule" not in workflow["on"]
 
 
 def test_workflow_contract_suite_runs_in_ci_and_contract_changes_select_backend_lane():

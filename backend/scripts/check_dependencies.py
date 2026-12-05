@@ -1,144 +1,173 @@
 #!/usr/bin/env python3
-"""Check and report outdated / vulnerable Python dependencies.
-
-This helper can be run manually or wired into a scheduled job (cron, GitHub
-Actions, etc.). It inspects the current environment and any pinned requirements
-files you point at, then prints a human-readable report and optionally
-writes a markdown summary to `dependency-report.md` in the repo root.
-
-Usage:
-    python backend/scripts/check_dependencies.py [--lock-file]
-
-Options:
-  --lock-file   also inspect requirements-lock.txt (default only uses
-                requirements.txt to detect additions).
-
-The script uses ``pip`` commands under the current interpreter, so it should
-run inside whatever virtualenv/container your project uses. It also attempts a
-``pip audit`` to surface known security issues; if ``pip audit`` is not
-available the script graciously continues.
-
-This repository includes a GitHub Actions workflow that invokes this script on
-a monthly schedule and when manually triggered. That workflow will leave a log
-and can be modified to open issues/PRs when updates are found.
-"""
+"""Report outdated packages and known vulnerabilities in the current environment."""
 
 import argparse
 import json
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from packaging.requirements import InvalidRequirement, Requirement
+from packaging.utils import canonicalize_name
+from packaging.version import InvalidVersion, Version
 
 ROOT = Path(__file__).parent.parent
-REQ = ROOT / "requirements.txt"
 LOCK = ROOT / "requirements-lock.txt"
 REPORT_FILE = ROOT / "dependency-report.md"
 
 
-def run(cmd):
+def run_json(cmd, allowed_codes):
     try:
-        out = subprocess.check_output(cmd, stderr=subprocess.STDOUT)
-        return out.decode("utf-8")
-    except subprocess.CalledProcessError as exc:
-        return exc.output.decode("utf-8")
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"{' '.join(cmd)} timed out after 300 seconds") from exc
+    if result.returncode not in allowed_codes:
+        detail = result.stderr.strip() or result.stdout.strip() or "no error output"
+        raise RuntimeError(f"{' '.join(cmd)} failed ({result.returncode}): {detail}")
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"{' '.join(cmd)} returned invalid JSON") from exc
 
 
 def list_outdated():
-    # pip list --outdated --format=json
-    out = run([sys.executable, "-m", "pip", "list", "--outdated", "--format=json"])
-    try:
-        data = json.loads(out)
-    except json.JSONDecodeError:
-        return []
+    data = run_json([sys.executable, "-m", "pip", "list", "--outdated", "--format=json"], {0})
+    if not isinstance(data, list):
+        raise RuntimeError("pip list returned an unexpected JSON structure")
+    if any(
+        not isinstance(package, dict)
+        or any(not isinstance(package.get(key), str) or not package[key] for key in (
+            "name", "version", "latest_version"
+        ))
+        for package in data
+    ):
+        raise RuntimeError("pip list returned malformed package entries")
     return data
 
 
-def run_audit():
-    # pip audit --format=json (available in pip>=22)
-    out = run([sys.executable, "-m", "pip", "audit", "--format=json"])
-    try:
-        data = json.loads(out)
-    except json.JSONDecodeError:
-        return []
-    return data
+def run_audit(lock_file=None):
+    cmd = [sys.executable, "-m", "pip_audit", "--format=json", "--progress-spinner=off"]
+    expected = None
+    if lock_file is not None:
+        expected = {}
+        inventory = []
+        for number, raw in enumerate(Path(lock_file).read_text(encoding="utf-8").splitlines(), 1):
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            try:
+                requirement = Requirement(line)
+                pins = list(requirement.specifier)
+                if requirement.url or requirement.extras or len(pins) != 1 or pins[0].operator != "==":
+                    raise RuntimeError(f"{lock_file}:{number} must contain one exact package pin")
+                version = Version(pins[0].version)
+            except (InvalidRequirement, InvalidVersion) as exc:
+                raise RuntimeError(f"{lock_file}:{number} contains an invalid package pin") from exc
+            name = canonicalize_name(requirement.name)
+            if name in expected:
+                raise RuntimeError(f"{lock_file}:{number} contains duplicate pin {name}")
+            expected[name] = version
+            inventory.append(f"{requirement.name}=={pins[0].version}")
+        if not expected:
+            raise RuntimeError(f"{lock_file} contains no package pins to audit")
+        with TemporaryDirectory(prefix="ffpi-lock-audit-") as directory:
+            audit_file = Path(directory) / "requirements.txt"
+            audit_file.write_text("\n".join(inventory) + "\n", encoding="utf-8")
+            cmd.extend(["--requirement", str(audit_file), "--no-deps", "--disable-pip"])
+            data = run_json(cmd, {0, 1})
+    else:
+        data = run_json(cmd, {0, 1})
+    if not isinstance(data, dict) or not isinstance(data.get("dependencies"), list):
+        raise RuntimeError("pip-audit returned an unexpected JSON structure")
+    for package in data["dependencies"]:
+        if not isinstance(package, dict) or not isinstance(package.get("name"), str) or not package["name"]:
+            raise RuntimeError("pip-audit returned a malformed package entry")
+        if package.get("skip_reason"):
+            raise RuntimeError(f"pip-audit skipped package {package['name']}: {package['skip_reason']}")
+        if not isinstance(package.get("version"), str) or not isinstance(package.get("vulns"), list):
+            raise RuntimeError(f"pip-audit returned malformed data for {package['name']}")
+        for vulnerability in package["vulns"]:
+            if (
+                not isinstance(vulnerability, dict)
+                or not isinstance(vulnerability.get("id"), str)
+                or not vulnerability["id"]
+                or not isinstance(vulnerability.get("fix_versions"), list)
+                or any(not isinstance(version, str) for version in vulnerability["fix_versions"])
+            ):
+                raise RuntimeError(f"pip-audit returned a malformed advisory for {package['name']}")
+    if expected is not None:
+        reported = {}
+        for package in data["dependencies"]:
+            name = canonicalize_name(package["name"])
+            if name in reported:
+                raise RuntimeError(f"pip-audit returned duplicate package {name}")
+            try:
+                reported[name] = Version(package["version"])
+            except InvalidVersion as exc:
+                raise RuntimeError(f"pip-audit returned an invalid version for {name}") from exc
+        missing = sorted(expected.keys() - reported.keys())
+        unexpected = sorted(reported.keys() - expected.keys())
+        mismatched = sorted(name for name in expected.keys() & reported.keys() if expected[name] != reported[name])
+        if missing or unexpected or mismatched:
+            raise RuntimeError(
+                f"pip-audit lock inventory mismatch: missing={missing}, unexpected={unexpected}, "
+                f"wrong_version={mismatched}"
+            )
+    return [package for package in data["dependencies"] if package.get("vulns")]
 
 
 def main():
     parser = argparse.ArgumentParser(description="Dependency maintenance helper")
-    parser.add_argument("--lock-file", action="store_true", help="also include requirements-lock.txt")
-    parser.add_argument(
-        "--fail-on-outdated",
-        action="store_true",
-        help="exit non-zero when outdated packages are detected",
-    )
-    parser.add_argument(
-        "--fail-on-audit",
-        action="store_true",
-        help="exit non-zero when audit advisories are detected",
-    )
-    # ignore any filename arguments that pre-commit or other tools may append
+    parser.add_argument("--lock-file", action="store_true", help="also audit requirements-lock.txt")
+    parser.add_argument("--fail-on-outdated", action="store_true", help="fail if packages are outdated")
+    parser.add_argument("--fail-on-audit", action="store_true", help="fail if vulnerabilities are detected")
     parser.add_argument("files", nargs="*", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
-    print("Checking for outdated packages...")
-    # ensure a couple of known useful packages are installed in this environment
     try:
-        import httpx  # required by tests
-    except ImportError:
-        print("Installing missing httpx package for tests...")
-        run([sys.executable, "-m", "pip", "install", "httpx"])
-    outdated = list_outdated()
+        outdated = list_outdated()
+        audits = [("Installed environment", run_audit())]
+        if args.lock_file:
+            audits.append(("Backend lockfile", run_audit(LOCK)))
+    except (RuntimeError, OSError) as exc:
+        try:
+            REPORT_FILE.write_text(f"# Dependency Report\n\nCheck failed: {exc}\n", encoding="utf-8")
+        except OSError as report_error:
+            parser.exit(2, f"Dependency check failed: {exc}; report could not be written: {report_error}\n")
+        parser.exit(2, f"Dependency check failed: {exc}\n")
+
+    lines = ["# Dependency Report", "", "## Outdated packages"]
     if outdated:
-        print(f"Found {len(outdated)} outdated packages:\n")
-        for pkg in outdated:
-            latest = pkg.get("latest") or pkg.get("latest_version") or "unknown"
-            release_type = pkg.get("type", "unknown")
-            print(f" - {pkg.get('name', 'unknown')}: {pkg.get('version', 'unknown')} -> {latest} ({release_type})")
+        for package in outdated:
+            lines.append(f"- {package['name']}: {package['version']} -> {package['latest_version']}")
     else:
-        print("All packages are up to date.")
+        lines.append("All installed packages are up to date.")
 
-    print("\nRunning pip audit (security checks)...")
-    audit = run_audit()
-    if audit:
-        print(f"{len(audit)} advisories found:\n")
-        for adv in audit:
-            pkg = adv.get("name")
-            vulns = adv.get("vulns", [])
-            for v in vulns:
-                print(f" - {pkg} {v.get('version')} - {v.get('id')} {v.get('details')}")
-    else:
-        print("No security advisories (or audit not available).")
+    lines.extend(["", "## Security audit"])
+    for label, packages in audits:
+        lines.extend(["", f"### {label}"])
+        if not packages:
+            lines.append("No advisories found.")
+        for package in packages:
+            for vulnerability in package["vulns"]:
+                fixes = ", ".join(vulnerability.get("fix_versions", [])) or "no fix available"
+                lines.append(f"- {package['name']} {package['version']}: {vulnerability['id']} (fix: {fixes})")
 
-    # optionally record to markdown
-    with open(REPORT_FILE, "w", encoding="utf-8") as f:
-        f.write("# Dependency Report\n\n")
-        if outdated:
-            f.write("## Outdated packages\n")
-            for pkg in outdated:
-                latest = pkg.get("latest") or pkg.get("latest_version") or "unknown"
-                release_type = pkg.get("type", "unknown")
-                f.write(f"- {pkg.get('name', 'unknown')}: {pkg.get('version', 'unknown')} -> {latest} ({release_type})\n")
-        else:
-            f.write("All packages are up to date.\n")
-        f.write("\n")
-        f.write("## Security audit\n")
-        if audit:
-            for adv in audit:
-                pkg = adv.get("name")
-                f.write(f"### {pkg}\n")
-                for v in adv.get("vulns", []):
-                    f.write(f"- {v.get('id')} {v.get('version')}: {v.get('details')}\n")
-        else:
-            f.write("No advisories found or pip audit not available.\n")
+    report = "\n".join(lines) + "\n"
+    try:
+        REPORT_FILE.write_text(report, encoding="utf-8")
+    except OSError as exc:
+        parser.exit(2, f"Dependency report could not be written: {exc}\n")
+    print(report)
+    print(f"Report written to {REPORT_FILE}")
 
-    print(f"\nReport written to {REPORT_FILE.relative_to(ROOT)}")
-
-    # if any outdated packages or audit advisories were detected, return
-    # failure so automation jobs can act on it.
-    should_fail = (args.fail_on_outdated and bool(outdated)) or (args.fail_on_audit and bool(audit))
-    if should_fail:
-        sys.exit(1)
+    if (args.fail_on_outdated and outdated) or (args.fail_on_audit and any(packages for _, packages in audits)):
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

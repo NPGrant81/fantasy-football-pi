@@ -32,6 +32,7 @@ repos:
         name: Run dependency audit helper
         entry: python backend/scripts/check_dependencies.py
         language: python
+        additional_dependencies: [pip-audit==2.10.1]
         args: ["--lock-file"]
         always_run: true
         require_serial: true
@@ -78,6 +79,7 @@ repos:
         name: Run dependency audit helper
         entry: python backend/scripts/check_dependencies.py
         language: python
+        additional_dependencies: [pip-audit==2.10.1]
         args: ["--lock-file"]
         always_run: true
         require_serial: true

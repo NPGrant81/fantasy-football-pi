@@ -3,6 +3,35 @@ Pull request test branch: feature/tests-ci
 > Historical snapshot: This file records point-in-time PR and issue close-out notes.
 > For current state, use GitHub PR/issue threads and `docs/ISSUE_STATUS.md` as canonical sources.
 
+## PR #558 Copilot Feedback
+
+- Review requested: 2026-12-05; GitHub accepted the request.
+- First review received: 2026-12-05.
+- Threads opened: 3; threads resolved: 3 after publishing the fixes.
+- Follow-up commit: `2703756`.
+- Package commit: `455406c`, on `chore/dependency-refresh-2026-12`.
+- Hosted follow-up: the backend job could not locate `postgresql-client-15`
+  in Ubuntu's default repository. Configure PostgreSQL's official PGDG repository
+  with a verified signing-key fingerprint and scoped `signed-by` before installing
+  the matching client. The version/restore guards remain enforced.
+- Review fixes: fork frontend/E2E jobs use Node 24 and the owned E2E runner;
+  the declared Node engine and lock metadata match Mermaid/jsdom support;
+  lock audits use a temporary marker-free inventory and reconcile every expected
+  package/version exactly once, preserving installation markers.
+- Follow-up validation: 36 audit/workflow tests, five lifecycle tests, explicit
+  Node-version/lock consistency checks, flake8, and a real pinned-tool audit
+  covering all 199 lock entries passed.
+- Scope: compatibility-tested dependency/JWT upgrades, blocking audits,
+  SQLAlchemy Core archive DML, PostgreSQL recovery client alignment, owned E2E
+  lifecycle, refresh regressions, and development-only automation safeguards.
+- Local validation: 1,094 backend/ETL/workflow tests, 146 real PostgreSQL
+  migration/recovery checks, 399 Vitest tests, five Node lifecycle tests,
+  11 Chrome E2E tests, clean installs, and clean dependency/Bandit gates.
+- Residual risk: fresh hosted checks and re-review are pending after the fixes.
+  Existing lint/deprecation debt and non-security major upgrades
+  remain documented. No merge or deployment has occurred; historical cleanup
+  work remains preserved in its stash.
+
 ## PR #555 Copilot Feedback
 
 - Review received: 2026-11-01.

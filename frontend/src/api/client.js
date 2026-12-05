@@ -50,7 +50,8 @@ function shouldAttemptRefresh(error) {
   const status = Number(error?.response?.status || 0);
   if (status !== 401) return false;
 
-  const config = error?.config || {};
+  const config = error?.config;
+  if (!config || typeof config !== 'object') return false;
   if (config._skipAuthRefresh || config._authRetryAttempted) return false;
 
   const requestPath = normalizePath(config.url);
