@@ -315,7 +315,7 @@ function AuthenticatedShell({
           <Route path="/keepers" element={<Keepers />} />
           <Route path="/trades/submit" element={<TradeBuilder />} />
           <Route path="/analytics" element={<AnalyticsDashboard />} />
-          <Route path="/playoffs" element={<PlayoffBracket />} />
+          <Route path="/playoffs" element={<PlayoffBracket isCommissioner={isCommissioner} />} />
           <Route
             path="/league-history"
             element={<Navigate to="/league-history/historical-analytics" replace />}

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { vi } from 'vitest';
 
@@ -13,6 +13,7 @@ import apiClient from '../src/api/client';
 import BracketAccordion from '../src/pages/home/components/BracketAccordion';
 
 describe('BracketAccordion', () => {
+  const currentSeason = new Date().getUTCFullYear();
   beforeEach(() => {
     vi.resetAllMocks();
   });
@@ -29,7 +30,7 @@ describe('BracketAccordion', () => {
           ],
         });
       }
-      if (url === '/playoffs/bracket?league_id=1&season=2026') {
+      if (url === `/playoffs/bracket?league_id=1&season=${currentSeason}`) {
         return Promise.resolve({
           data: {
             championship: [
@@ -57,13 +58,13 @@ describe('BracketAccordion', () => {
             meta: {
               source: 'matches_fallback',
               is_partial: true,
-              warnings: ['Historical season snapshot is unavailable; bracket rendered from playoff match rows and current league settings where season-specific settings were not captured.'],
+              warnings: ['Historical season snapshot is unavailable; only persisted playoff match rows are shown.'],
             },
           },
         });
       }
       if (url === '/playoffs/seasons?league_id=1') {
-        return Promise.resolve({ data: [2026, 2025] });
+        return Promise.resolve({ data: [currentSeason, currentSeason - 1] });
       }
       return Promise.reject(new Error(`Unknown URL: ${url}`));
     });
@@ -72,14 +73,8 @@ describe('BracketAccordion', () => {
 
     await user.click(screen.getByText(/playoff bracket/i));
 
-    await waitFor(() => {
-      expect(apiClient.post).toHaveBeenCalledWith('/playoffs/generate', {
-        league_id: 1,
-        season: 2026,
-      });
-    });
-
     expect(await screen.findByText(/Bracket Source/i)).toBeInTheDocument();
+    expect(apiClient.post).not.toHaveBeenCalled();
     expect(screen.getByText(/matches fallback/i)).toBeInTheDocument();
     expect(screen.getByText(/Partial Data/i)).toBeInTheDocument();
     expect(screen.getByText(/Historical season snapshot is unavailable/i)).toBeInTheDocument();
@@ -97,7 +92,7 @@ describe('BracketAccordion', () => {
       if (url === '/leagues/owners?league_id=7') {
         return Promise.resolve({ data: [] });
       }
-      if (url === '/playoffs/bracket?league_id=7&season=2026') {
+      if (url === `/playoffs/bracket?league_id=7&season=${currentSeason}`) {
         return Promise.resolve({
           data: {
             championship: [],
@@ -117,7 +112,7 @@ describe('BracketAccordion', () => {
         });
       }
       if (url === '/playoffs/seasons?league_id=7') {
-        return Promise.resolve({ data: [2026] });
+        return Promise.resolve({ data: [currentSeason] });
       }
       return Promise.reject(new Error(`Unknown URL: ${url}`));
     });
@@ -142,7 +137,7 @@ describe('BracketAccordion', () => {
       if (url === '/leagues/owners?league_id=3') {
         return Promise.resolve({ data: [{ id: 1, team_name: 'Alpha' }] });
       }
-      if (url === '/playoffs/bracket?league_id=3&season=2026') {
+      if (url === `/playoffs/bracket?league_id=3&season=${currentSeason}`) {
         return Promise.resolve({
           data: {
             championship: [],
@@ -161,7 +156,7 @@ describe('BracketAccordion', () => {
         });
       }
       if (url === '/playoffs/seasons?league_id=3') {
-        return Promise.resolve({ data: [2026] });
+        return Promise.resolve({ data: [currentSeason] });
       }
       return Promise.reject(new Error(`Unknown URL: ${url}`));
     });
@@ -173,5 +168,187 @@ describe('BracketAccordion', () => {
     expect(await screen.findByText(/6 Team Playoff/i)).toBeInTheDocument();
     expect(screen.getByText(/Consolation Bracket/i)).toBeInTheDocument();
     expect(screen.queryByText(/Reseeding/i)).not.toBeInTheDocument();
+  });
+
+  test('historical-only view waits for an available historical season', async () => {
+    const currentSeason = new Date().getUTCFullYear();
+    const historicalSeason = currentSeason - 1;
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/leagues/owners?league_id=22') {
+        return Promise.resolve({ data: [] });
+      }
+      if (url === '/playoffs/seasons?league_id=22') {
+        return Promise.resolve({ data: [currentSeason, historicalSeason] });
+      }
+      if (url === `/playoffs/bracket?league_id=22&season=${historicalSeason}`) {
+        return Promise.resolve({
+          data: {
+            championship: [{ match_id: 'historical_match', round: 1, team_1_id: 1 }],
+            consolation: [],
+            meta: { source: 'snapshot', is_historical: true, warnings: [] },
+          },
+        });
+      }
+      return Promise.reject(new Error(`Unexpected request: ${url}`));
+    });
+
+    render(
+      <BracketAccordion
+        leagueId={22}
+        showHistoricalToggle={false}
+        historicalOnly
+      />
+    );
+
+    expect(await screen.findByText(/snapshot/i)).toBeInTheDocument();
+    expect(apiClient.get).toHaveBeenCalledWith(
+      `/playoffs/bracket?league_id=22&season=${historicalSeason}`
+    );
+    expect(apiClient.get).not.toHaveBeenCalledWith(
+      `/playoffs/bracket?league_id=22&season=${currentSeason}`
+    );
+    expect(apiClient.post).not.toHaveBeenCalled();
+    expect(screen.getByText('Team 1')).toBeInTheDocument();
+    expect(apiClient.get).not.toHaveBeenCalledWith('/leagues/owners?league_id=22');
+  });
+
+  test('historical-only view does not fall back to the current season when no history exists', async () => {
+    const currentSeason = new Date().getUTCFullYear();
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/leagues/owners?league_id=23') {
+        return Promise.resolve({ data: [] });
+      }
+      if (url === '/playoffs/seasons?league_id=23') {
+        return Promise.resolve({ data: [currentSeason] });
+      }
+      return Promise.reject(new Error(`Unexpected request: ${url}`));
+    });
+
+    render(
+      <BracketAccordion
+        leagueId={23}
+        showHistoricalToggle={false}
+        historicalOnly
+      />
+    );
+
+    expect(
+      await screen.findByText(/no historical playoff brackets are available/i)
+    ).toBeInTheDocument();
+    expect(apiClient.get).not.toHaveBeenCalledWith(
+      `/playoffs/bracket?league_id=23&season=${currentSeason}`
+    );
+    expect(apiClient.post).not.toHaveBeenCalled();
+  });
+
+  test('does not show a late current response after switching to empty history', async () => {
+    const user = userEvent.setup();
+    const currentSeason = new Date().getUTCFullYear();
+    let resolveCurrent;
+    const currentResponse = new Promise((resolve) => {
+      resolveCurrent = resolve;
+    });
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/leagues/owners?league_id=25') {
+        return Promise.resolve({ data: [] });
+      }
+      if (url === '/playoffs/seasons?league_id=25') {
+        return Promise.resolve({ data: [currentSeason] });
+      }
+      if (url === `/playoffs/bracket?league_id=25&season=${currentSeason}`) {
+        return currentResponse;
+      }
+      return Promise.reject(new Error(`Unexpected request: ${url}`));
+    });
+
+    render(<BracketAccordion leagueId={25} />);
+    await user.click(screen.getByRole('button', { name: /see historical/i }));
+    expect(await screen.findByText(/no historical playoff brackets are available/i)).toBeInTheDocument();
+
+    await act(async () => {
+      resolveCurrent({
+        data: {
+          championship: [{ match_id: 'current_only', round: 1 }],
+          consolation: [],
+        },
+      });
+      await currentResponse;
+    });
+
+    expect(screen.queryByText('current_only')).not.toBeInTheDocument();
+    expect(apiClient.post).not.toHaveBeenCalled();
+  });
+
+  test('generates a missing current bracket only after an explicit request', async () => {
+    const user = userEvent.setup();
+    const currentSeason = new Date().getUTCFullYear();
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/leagues/owners?league_id=24') {
+        return Promise.resolve({ data: [] });
+      }
+      if (url === '/playoffs/seasons?league_id=24') {
+        return Promise.resolve({ data: [] });
+      }
+      if (url === `/playoffs/bracket?league_id=24&season=${currentSeason}`) {
+        return Promise.reject({ response: { status: 404 } });
+      }
+      return Promise.reject(new Error(`Unexpected request: ${url}`));
+    });
+    apiClient.post.mockResolvedValue({ data: { status: 'ok' } });
+
+    render(<BracketAccordion leagueId={24} canGenerate />);
+
+    const generateButton = await screen.findByRole('button', { name: 'Generate bracket' });
+    expect(apiClient.post).not.toHaveBeenCalled();
+    await user.click(generateButton);
+
+    await waitFor(() => {
+      expect(apiClient.post).toHaveBeenCalledWith('/playoffs/generate', {
+        league_id: 24,
+        season: currentSeason,
+      });
+    });
+    expect(apiClient.post).toHaveBeenCalledTimes(1);
+  });
+
+  test('allows retry after generation fails', async () => {
+    const user = userEvent.setup();
+    apiClient.get.mockImplementation((url) => {
+      if (url.startsWith('/playoffs/bracket?')) {
+        return Promise.reject({ response: { status: 404 } });
+      }
+      return Promise.resolve({ data: [] });
+    });
+    apiClient.post.mockRejectedValue({ response: { data: { detail: 'Not enough owners' } } });
+
+    render(<BracketAccordion leagueId={24} canGenerate />);
+    await user.click(await screen.findByRole('button', { name: 'Generate bracket' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not enough owners');
+    expect(screen.getByRole('button', { name: 'Generate bracket' })).toBeEnabled();
+  });
+
+  test('does not load the current bracket when generation completes after switching to history', async () => {
+    const user = userEvent.setup();
+    const currentSeason = new Date().getUTCFullYear();
+    let resolveGeneration;
+    apiClient.get.mockImplementation((url) => {
+      if (url.startsWith('/playoffs/bracket?')) {
+        return Promise.reject({ response: { status: 404 } });
+      }
+      if (url.startsWith('/playoffs/seasons?')) {
+        return Promise.resolve({ data: [currentSeason] });
+      }
+      return Promise.resolve({ data: [] });
+    });
+    apiClient.post.mockImplementation(() => new Promise((resolve) => {
+      resolveGeneration = resolve;
+    }));
+
+    render(<BracketAccordion leagueId={24} canGenerate />);
+    await user.click(await screen.findByRole('button', { name: 'Generate bracket' }));
+    await user.click(screen.getByRole('button', { name: /see historical/i }));
+    expect(await screen.findByText(/no historical playoff brackets are available/i)).toBeInTheDocument();
+    await act(async () => { resolveGeneration({ data: {} }); });
+    expect(apiClient.get.mock.calls.filter(([url]) => url.startsWith('/playoffs/bracket?'))).toHaveLength(1);
   });
 });
