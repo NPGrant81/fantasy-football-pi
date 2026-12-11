@@ -83,7 +83,8 @@ def _set_auth_cookies(response: Response, request: Request, access_token: str) -
         httponly=False,
         secure=secure_cookie,
         samesite=COOKIE_SAMESITE,
-        max_age=security.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        # Refresh still needs CSRF protection after the access cookie expires.
+        max_age=security.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
         path="/",
     )
 
