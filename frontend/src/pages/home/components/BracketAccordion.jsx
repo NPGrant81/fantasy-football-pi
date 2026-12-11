@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import apiClient from '@api/client';
 import { LoadingState } from '@components/common/AsyncState';
 import { useActiveLeague } from '@context/LeagueContext';
@@ -8,18 +8,24 @@ export default function BracketAccordion({
   leagueId: propLeagueId,
   showHistoricalToggle = true,
   historicalOnly = false,
+  canGenerate = false,
 }) {
-  const [open, setOpen] = useState(true);
   const [bracket, setBracket] = useState(null);
   const [loading, setLoading] = useState(false);
   const contextLeagueId = useActiveLeague();
   const leagueId = propLeagueId || contextLeagueId;
-  const currentSeason = new Date().getFullYear();
+  const currentSeason = new Date().getUTCFullYear();
   const [season, setSeason] = useState(currentSeason);
   const [seasons, setSeasons] = useState([]);
+  const [seasonsLoaded, setSeasonsLoaded] = useState(false);
+  const [seasonError, setSeasonError] = useState('');
+  const [bracketError, setBracketError] = useState('');
+  const [bracketNotFound, setBracketNotFound] = useState(false);
+  const [generating, setGenerating] = useState(false);
   const [view, setView] = useState('championship'); // or 'consolation'
   const [historicalMode, setHistoricalMode] = useState(Boolean(historicalOnly));
   const [ownerNameById, setOwnerNameById] = useState({});
+  const requestId = useRef(0);
 
   const formatTiebreakToken = (token) => {
     if (!token) return '-';
@@ -31,7 +37,21 @@ export default function BracketAccordion({
     return String(source).replaceAll('_', ' ');
   };
 
-  const hasConsolation = Boolean(bracket?.seeding_policy?.playoff_consolation);
+  const hasConsolation = Boolean(
+    bracket?.seeding_policy?.playoff_consolation || bracket?.consolation?.length
+  );
+  const teamName = (id) => {
+    if (!id) return 'TBD';
+    return (!(historicalMode || historicalOnly) && ownerNameById[Number(id)]) || `Team ${id}`;
+  };
+
+  const invalidateBracket = useCallback(() => {
+    requestId.current += 1;
+    setBracket(null);
+    setBracketNotFound(false);
+    setBracketError('');
+    setLoading(false);
+  }, []);
 
   useEffect(() => {
     if (view === 'consolation' && !hasConsolation) {
@@ -50,7 +70,7 @@ export default function BracketAccordion({
     return (
       <div className={`flex flex-col ${alignmentClass}`}>
         <span className="font-semibold text-slate-900 dark:text-slate-100">
-          {teamId ? ownerNameById[Number(teamId)] || `Team ${teamId}` : 'TBD'}
+          {teamName(teamId)}
         </span>
         <div className="flex flex-wrap gap-1 mt-1">
           {seed ? (
@@ -76,8 +96,10 @@ export default function BracketAccordion({
 
 
   useEffect(() => {
-    if (!leagueId) return;
+    if (!leagueId || historicalMode || historicalOnly) return undefined;
 
+    let active = true;
+    setOwnerNameById({});
     const fetchOwnerNames = async () => {
       try {
         const res = await apiClient.get(`/leagues/owners?league_id=${leagueId}`);
@@ -86,18 +108,27 @@ export default function BracketAccordion({
         for (const owner of rows) {
           map[Number(owner.id)] = owner.team_name || owner.username || `Team ${owner.id}`;
         }
-        setOwnerNameById(map);
+        if (active) setOwnerNameById(map);
       } catch {
-        setOwnerNameById({});
+        if (active) setOwnerNameById({});
       }
     };
 
     fetchOwnerNames();
-  }, [leagueId]);
+    return () => { active = false; };
+  }, [leagueId, historicalMode, historicalOnly]);
 
-  // load list of available seasons for optional historical lookup
+  // Load existing seasons without making the current season an implicit history fallback.
   useEffect(() => {
-    if (!leagueId) return;
+    if (!leagueId) {
+      setSeasons([]);
+      setSeasonsLoaded(true);
+      return;
+    }
+
+    let active = true;
+    setSeasonsLoaded(false);
+    setSeasonError('');
     const fetchSeasons = async () => {
       try {
         const res = await apiClient.get(
@@ -111,63 +142,120 @@ export default function BracketAccordion({
         if (!Array.isArray(list)) {
           list = [];
         }
-        setSeasons(list);
-        if (historicalMode && list.length > 0 && !list.includes(season)) {
-          setSeason(list[0]);
+        const validSeasons = [...new Set(
+          list.map(Number).filter((value) => Number.isInteger(value))
+        )].sort((a, b) => b - a);
+        if (active) {
+          setSeasons(validSeasons);
         }
       } catch {
-        // ignore, seasons list is optional
+        if (active) {
+          setSeasons([]);
+          setSeasonError('Unable to load playoff seasons.');
+        }
+      } finally {
+        if (active) setSeasonsLoaded(true);
       }
     };
     fetchSeasons();
-  }, [leagueId, historicalMode, season]);
+    return () => {
+      active = false;
+    };
+  }, [leagueId]);
 
   useEffect(() => {
-    if (historicalOnly) {
-      if (!historicalMode) {
-        setHistoricalMode(true);
-      }
+    if (historicalOnly && !historicalMode) {
+      setHistoricalMode(true);
       return;
     }
-    if (!historicalMode) {
+    if (!historicalMode && !historicalOnly) {
       setSeason(currentSeason);
-    } else if (seasons.length > 0 && !seasons.includes(season)) {
-      setSeason(seasons[0]);
+      return;
     }
-  }, [historicalMode, currentSeason, seasons, season, historicalOnly]);
+    if (!seasonsLoaded) return;
+
+    const historicalSeasons = seasons.filter((value) => value < currentSeason);
+    if (historicalSeasons.length === 0) {
+      setSeason(null);
+    } else if (!historicalSeasons.includes(Number(season))) {
+      setSeason(historicalSeasons[0]);
+    }
+  }, [historicalMode, currentSeason, seasons, season, historicalOnly, seasonsLoaded]);
+
+  const loadBracket = useCallback(async (targetSeason) => {
+    const request = ++requestId.current;
+    setLoading(true);
+    setBracket(null);
+    setBracketError('');
+    setBracketNotFound(false);
+    try {
+      const res = await apiClient.get(
+        `/playoffs/bracket?league_id=${leagueId}&season=${targetSeason}`
+      );
+      if (request === requestId.current) setBracket(res.data);
+    } catch (error) {
+      if (request !== requestId.current) return;
+      setBracket(null);
+      if (error?.response?.status === 404) {
+        setBracketNotFound(true);
+      } else {
+        setBracketError('Unable to load playoff bracket.');
+      }
+    } finally {
+      if (request === requestId.current) setLoading(false);
+    }
+  }, [leagueId]);
 
   useEffect(() => {
-    // only fetch when the panel opens and we have a league id
-    if (!open || !leagueId) return;
+    invalidateBracket();
+    if (!leagueId || historicalMode || historicalOnly) return invalidateBracket;
+    loadBracket(currentSeason);
+    return invalidateBracket;
+  }, [leagueId, historicalMode, historicalOnly, currentSeason, loadBracket, invalidateBracket]);
 
-    const fetchBracket = async () => {
-      setLoading(true);
-      try {
-        const targetSeason = historicalMode ? season : currentSeason;
+  useEffect(() => {
+    if (!leagueId || (!historicalMode && !historicalOnly) || !seasonsLoaded) return undefined;
+    const historicalSeasons = seasons.filter((value) => value < currentSeason);
+    if (!historicalSeasons.includes(Number(season))) return undefined;
+    loadBracket(season);
+    return invalidateBracket;
+  }, [
+    leagueId,
+    season,
+    historicalMode,
+    currentSeason,
+    historicalOnly,
+    seasonsLoaded,
+    seasons,
+    loadBracket,
+    invalidateBracket,
+  ]);
 
-        // Keep bracket data aligned with current settings when generation is available.
-        try {
-          await apiClient.post('/playoffs/generate', {
-            league_id: Number(leagueId),
-            season: targetSeason,
-          });
-        } catch {
-          // Historical seasons may not be generatable; continue with persisted bracket fetch.
-        }
-
-        const res = await apiClient.get(
-          `/playoffs/bracket?league_id=${leagueId}&season=${targetSeason}`
+  const generateCurrentBracket = async () => {
+    const request = requestId.current;
+    setGenerating(true);
+    setBracketError('');
+    try {
+      await apiClient.post('/playoffs/generate', {
+        league_id: Number(leagueId),
+        season: currentSeason,
+      });
+      if (request !== requestId.current) return;
+      await loadBracket(currentSeason);
+    } catch (error) {
+      if (request !== requestId.current) return;
+      if (error?.response?.status === 409) {
+        await loadBracket(currentSeason);
+      } else {
+        const detail = error?.response?.data?.detail;
+        setBracketError(
+          typeof detail === 'string' ? detail : 'Unable to generate playoff bracket.'
         );
-        setBracket(res.data);
-      } catch {
-        setBracket(null);
-      } finally {
-        setLoading(false);
       }
-    };
-
-    fetchBracket();
-  }, [open, leagueId, season, historicalMode, currentSeason, historicalOnly]);
+    } finally {
+      setGenerating(false);
+    }
+  };
 
   const renderMatchCard = (m = {}) => {
     const id = m.match_id || 'unknown';
@@ -186,7 +274,7 @@ export default function BracketAccordion({
         </div>
         {m.is_bye ? (
           <div className="text-sm text-yellow-600 dark:text-yellow-400">
-            BYE - {m.team_1_id ? ownerNameById[Number(m.team_1_id)] || `Team ${m.team_1_id}` : 'TBD'} advances
+            BYE - {teamName(m.team_1_id)} advances
           </div>
         ) : (
           <div className="text-sm flex justify-between gap-2">
@@ -243,6 +331,9 @@ export default function BracketAccordion({
   };
 
   const selectedSeason = historicalMode || historicalOnly ? season : currentSeason;
+  const historicalSeasons = seasons.filter((value) => value < currentSeason);
+  const noHistoricalSeasons = seasonsLoaded && historicalSeasons.length === 0;
+  const noHistoricalBracket = noHistoricalSeasons && (historicalMode || historicalOnly);
   const championshipMatchCount = Array.isArray(bracket?.championship) ? bracket.championship.length : 0;
   const consolationMatchCount = Array.isArray(bracket?.consolation) ? bracket.consolation.length : 0;
 
@@ -259,7 +350,7 @@ export default function BracketAccordion({
           </button>
         ) : null}
 
-        {(historicalMode || historicalOnly) && seasons.length > 0 ? (
+        {(historicalMode || historicalOnly) && historicalSeasons.length > 0 ? (
           <>
             <label className="text-xs">Season:</label>
             <select
@@ -267,7 +358,7 @@ export default function BracketAccordion({
               value={season}
               onChange={(e) => setSeason(Number(e.target.value))}
             >
-              {seasons.map((s) => (
+              {historicalSeasons.map((s) => (
                 <option key={s} value={s}>
                   {s}
                 </option>
@@ -280,13 +371,27 @@ export default function BracketAccordion({
       <details
         open
         className="rounded-xl border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-800 dark:bg-slate-900/50"
-        onToggle={(e) => setOpen(e.target.open)}
       >
         <summary className="cursor-pointer text-lg font-bold text-slate-900 flex items-center justify-start dark:text-white">
           Playoff Bracket
         </summary>
 
         {loading && <LoadingState message="Loading..." className="mt-2" />}
+        {seasonError && (
+          <div role="alert" className="mt-2 text-sm text-red-600 dark:text-red-400">
+            {seasonError}
+          </div>
+        )}
+        {bracketError && (
+          <div role="alert" className="mt-2 text-sm text-red-600 dark:text-red-400">
+            {bracketError}
+          </div>
+        )}
+        {!loading && !seasonError && noHistoricalSeasons && (historicalMode || historicalOnly) && (
+          <div className="mt-2 italic text-slate-600 dark:text-slate-500">
+            No historical playoff brackets are available.
+          </div>
+        )}
         {!loading && bracket && (
           <div className="mt-4">
             {bracket.meta ? (
@@ -400,8 +505,23 @@ export default function BracketAccordion({
           </div>
         )}
 
-        {!loading && !bracket && (
-          <div className="mt-2 italic text-slate-600 dark:text-slate-500">No bracket data for season {selectedSeason}.</div>
+        {!loading && !bracket && (!bracketError || bracketNotFound) && (!seasonError || !(historicalMode || historicalOnly)) && !noHistoricalBracket &&
+          (!(historicalMode || historicalOnly) || seasonsLoaded) && (
+          <div className="mt-2">
+            <div className="italic text-slate-600 dark:text-slate-500">
+              No bracket data for season {selectedSeason}.
+            </div>
+            {bracketNotFound && canGenerate && !historicalMode && !historicalOnly && (
+              <button
+                type="button"
+                onClick={generateCurrentBracket}
+                disabled={generating}
+                className="mt-3 rounded bg-cyan-700 px-3 py-2 text-sm font-semibold text-white hover:bg-cyan-800 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {generating ? 'Generating bracket...' : 'Generate bracket'}
+              </button>
+            )}
+          </div>
         )}
 
         {/* season picker above the summary */}
