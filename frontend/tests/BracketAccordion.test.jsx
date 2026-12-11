@@ -311,6 +311,36 @@ describe('BracketAccordion', () => {
     expect(apiClient.post).toHaveBeenCalledTimes(1);
   });
 
+  test('allows current bracket generation when loading historical seasons fails', async () => {
+    const user = userEvent.setup();
+    apiClient.get.mockImplementation((url) => {
+      if (url.startsWith('/playoffs/seasons?')) {
+        return Promise.reject(new Error('Seasons unavailable'));
+      }
+      if (url.startsWith('/playoffs/bracket?')) {
+        return Promise.reject({ response: { status: 404 } });
+      }
+      return Promise.resolve({ data: [] });
+    });
+    apiClient.post.mockResolvedValue({ data: {} });
+
+    render(<BracketAccordion leagueId={24} canGenerate />);
+
+    expect(await screen.findByText('Unable to load playoff seasons.')).toBeInTheDocument();
+    const generateButton = await screen.findByRole('button', { name: 'Generate bracket' });
+    expect(apiClient.post).not.toHaveBeenCalled();
+    await user.click(generateButton);
+    expect(apiClient.post).toHaveBeenCalledWith('/playoffs/generate', {
+      league_id: 24,
+      season: currentSeason,
+    });
+
+    await user.click(screen.getByRole('button', { name: /see historical/i }));
+    expect(screen.queryByText(/no historical playoff brackets are available/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/no bracket data for season/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Generate bracket' })).not.toBeInTheDocument();
+  });
+
   test('allows retry after generation fails', async () => {
     const user = userEvent.setup();
     apiClient.get.mockImplementation((url) => {

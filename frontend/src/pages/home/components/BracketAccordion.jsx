@@ -505,7 +505,7 @@ export default function BracketAccordion({
           </div>
         )}
 
-        {!loading && !bracket && (!bracketError || bracketNotFound) && !seasonError && !noHistoricalBracket &&
+        {!loading && !bracket && (!bracketError || bracketNotFound) && (!seasonError || !(historicalMode || historicalOnly)) && !noHistoricalBracket &&
           (!(historicalMode || historicalOnly) || seasonsLoaded) && (
           <div className="mt-2">
             <div className="italic text-slate-600 dark:text-slate-500">
