@@ -110,7 +110,11 @@ def process_claim(db: Session, user: models.User, player_id: int, bid: int, drop
             .with_for_update()
             .first()
         )
-        if waiver_budget and bid > int(waiver_budget.remaining_budget or 0):
+        if bid > 0 and waiver_budget is None:
+            raise HTTPException(
+                status_code=400, detail="No FAAB allocation for the active season."
+            )
+        if waiver_budget is not None and bid > int(waiver_budget.remaining_budget or 0):
             raise HTTPException(status_code=400, detail="Insufficient FAAB balance.")
 
     # 1.2 VALIDATION: Is target player already taken?

@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from backend import models
 from backend.database import SessionLocal
-from backend.services.player_service import find_existing_player
+from backend.services.player_service import PlayerIdentityIndex, find_existing_player
 
 
 REQUIRED_COLUMNS: dict[str, list[str]] = {
@@ -433,6 +433,7 @@ def run_import_mfl_csv(
         playoff_week_map = _build_playoff_week_map(schedule_rows, franchise_rows)
 
         mfl_player_to_local: dict[tuple[int, str], int] = {}
+        identity_index = PlayerIdentityIndex(db.query(models.Player).all())
 
         for row in player_rows:
             season = _safe_int(row.get("season"))
@@ -448,7 +449,12 @@ def run_import_mfl_csv(
                 continue
 
             existing = find_existing_player(
-                db, mfl_id=mfl_player_id, name=name, position=position, nfl_team=nfl_team,
+                db,
+                mfl_id=mfl_player_id,
+                name=name,
+                position=position,
+                nfl_team=nfl_team,
+                identity_index=identity_index,
             )
             if existing is None:
                 existing = models.Player(
@@ -467,6 +473,7 @@ def run_import_mfl_csv(
                 db.flush()
                 summary.players_matched += 1
 
+            identity_index.add(existing)
             mfl_player_to_local[(season, mfl_player_id)] = int(existing.id)
 
         existing_pick_keys = {

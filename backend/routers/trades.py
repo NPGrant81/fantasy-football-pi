@@ -4,7 +4,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
-from ..core.security import get_current_user, check_is_commissioner
+from ..core.security import get_current_user, check_is_commissioner, is_historical_account
 from ..database import get_db
 from .. import models
 from ..services.validation_service import (
@@ -318,6 +318,8 @@ def submit_trade_v2(
     )
     if len(teams) != 2:
         raise HTTPException(status_code=404, detail="Both trade teams must exist in the league.")
+    if any(is_historical_account(team) for team in teams):
+        raise HTTPException(status_code=403, detail="Historical accounts cannot participate in trades.")
 
     settings = (
         db.query(models.LeagueSettings)

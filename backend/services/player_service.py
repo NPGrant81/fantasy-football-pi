@@ -2,6 +2,7 @@
 import re
 from datetime import datetime
 from collections import defaultdict
+from collections.abc import Iterable
 
 from sqlalchemy import and_, exists, func, or_
 from sqlalchemy.orm import Session
@@ -115,6 +116,30 @@ def canonical_player_identity(name: str | None, position: str | None, nfl_team: 
     )
 
 
+class PlayerIdentityIndex:
+    """Import-local provider and canonical indexes over persisted player rows."""
+
+    def __init__(self, players: Iterable[models.Player]) -> None:
+        self.providers: dict[tuple[str, str], dict[int, models.Player]] = defaultdict(
+            dict
+        )
+        self.identities: dict[tuple[str, str, str], dict[int, models.Player]] = (
+            defaultdict(dict)
+        )
+        for player in players:
+            self.add(player)
+
+    def add(self, player: models.Player) -> None:
+        for field in ("gsis_id", "espn_id", "mfl_id", "sleeper_id"):
+            identifier = getattr(player, field)
+            if identifier:
+                self.providers[(field, identifier)][player.id] = player
+        identity = canonical_player_identity(
+            player.name, player.position, player.nfl_team
+        )
+        self.identities[identity][player.id] = player
+
+
 def find_existing_player(
     db: Session,
     *,
@@ -125,24 +150,37 @@ def find_existing_player(
     name: str | None = None,
     position: str | None = None,
     nfl_team: str | None = None,
+    identity_index: PlayerIdentityIndex | None = None,
 ) -> models.Player | None:
     providers = {
         field: str(value).strip()
         for field, value in {
-            "gsis_id": gsis_id, "espn_id": espn_id,
-            "mfl_id": mfl_id, "sleeper_id": sleeper_id,
-        }.items() if value is not None and str(value).strip()
+            "gsis_id": gsis_id,
+            "espn_id": espn_id,
+            "mfl_id": mfl_id,
+            "sleeper_id": sleeper_id,
+        }.items()
+        if value is not None and str(value).strip()
     }
     matches = {
         row.id: row
         for field, identifier in providers.items()
-        for row in db.query(models.Player).filter(getattr(models.Player, field) == identifier).all()
+        for row in (
+            db.query(models.Player)
+            .filter(getattr(models.Player, field) == identifier)
+            .all()
+            if identity_index is None
+            else identity_index.providers.get((field, identifier), {}).values()
+        )
     }
     if len(matches) > 1:
         raise ValueError("Provider identifiers resolve to different canonical players.")
     if matches:
         existing = next(iter(matches.values()))
-        if any(getattr(existing, field) not in (None, "", value) for field, value in providers.items()):
+        if any(
+            getattr(existing, field) not in (None, "", value)
+            for field, value in providers.items()
+        ):
             raise ValueError("Conflicting provider identifier on canonical player.")
         return existing
 
@@ -154,31 +192,49 @@ def find_existing_player(
     if not identity_name or not identity_position or not identity_team:
         return None
 
-    candidates = (
-        db.query(models.Player)
-        .filter(models.Player.position == identity_position)
-        .all()
-    )
+    if identity_index is None:
+        candidates = (
+            db.query(models.Player)
+            .filter(models.Player.position == identity_position)
+            .all()
+        )
+    else:
+        candidates = [
+            row
+            for row in identity_index.identities.get(
+                (identity_name, identity_position, identity_team), {}
+            ).values()
+            if row.position == identity_position
+        ]
     best_match = None
     best_rank = None
     identity_matches = 0
     for candidate in candidates:
-        if canonical_player_identity(candidate.name, candidate.position, candidate.nfl_team) != (
+        if canonical_player_identity(
+            candidate.name, candidate.position, candidate.nfl_team
+        ) != (
             identity_name,
             identity_position,
             identity_team,
         ):
             continue
         identity_matches += 1
-        if any(getattr(candidate, field) not in (None, "", value) for field, value in providers.items()):
-            raise ValueError("Name-based match conflicts with an existing provider identifier.")
+        if any(
+            getattr(candidate, field) not in (None, "", value)
+            for field, value in providers.items()
+        ):
+            raise ValueError(
+                "Name-based match conflicts with an existing provider identifier."
+            )
         candidate_rank = _player_rank(candidate)
         if best_match is None or candidate_rank > best_rank:
             best_match = candidate
             best_rank = candidate_rank
 
     if providers and identity_matches > 1:
-        raise ValueError("Ambiguous name-based provider binding requires reviewed mapping.")
+        raise ValueError(
+            "Ambiguous name-based provider binding requires reviewed mapping."
+        )
     return best_match
 
 

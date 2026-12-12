@@ -65,7 +65,7 @@ def adopt_disposable_copy(engine: sa.Engine, expected_database: str) -> dict:
         or url.host not in {"localhost", "127.0.0.1"}
         or not expected_database.startswith(COPY_PREFIX)
         or url.database != expected_database
-        or set(url.query) & {"dbname", "database", "service", "options"}
+        or bool(url.query)
     ):
         raise RuntimeError(
             "Adoption requires an explicitly named loopback slice-6 disposable copy."
@@ -79,6 +79,11 @@ def adopt_disposable_copy(engine: sa.Engine, expected_database: str) -> dict:
             raise RuntimeError(
                 "Connected database does not match the explicitly approved copy."
             )
+        if str(connection.scalar(sa.select(sa.func.inet_server_addr()))) not in {
+            "127.0.0.1",
+            "::1",
+        }:
+            raise RuntimeError("Connected adoption server address is not loopback.")
         if (
             connection.execute(sa.text("SELECT current_schema()")).scalar_one()
             != "public"

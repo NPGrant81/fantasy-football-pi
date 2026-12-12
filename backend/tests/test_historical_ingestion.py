@@ -9,7 +9,7 @@ from backend.core import security
 from backend.routers.draft import _get_websocket_user
 from backend.routers.league import fetch_league_owners_data
 from backend.scripts import audit_player_duplicates
-from backend.services.player_service import find_existing_player
+from backend.services.player_service import PlayerIdentityIndex, find_existing_player
 from backend.services.waiver_service import process_claim
 from backend.uat import seed_players
 
@@ -24,41 +24,64 @@ def history_db():
 
 
 @pytest.mark.parametrize("provider", ["mfl_id", "sleeper_id"])
-def test_provider_identity_precedes_changed_name_and_team(history_db, provider):
+@pytest.mark.parametrize("indexed", [False, True])
+def test_provider_identity_precedes_changed_name_and_team(
+    history_db, provider, indexed
+):
     player = models.Player(
         name="Original", position="WR", nfl_team="FA", **{provider: "00123"}
     )
     history_db.add(player)
     history_db.commit()
+    index = (
+        PlayerIdentityIndex(history_db.query(models.Player).all()) if indexed else None
+    )
     assert (
         find_existing_player(
             history_db,
             **{provider: "00123"},
             name="Changed",
             position="TE",
-            nfl_team="BUF"
+            nfl_team="BUF",
+            identity_index=index,
         )
         is player
     )
     assert getattr(player, provider) == "00123"
 
 
-def test_provider_conflicts_and_ambiguous_names_fail_closed(history_db):
+@pytest.mark.parametrize("indexed", [False, True])
+def test_provider_conflicts_and_ambiguous_names_fail_closed(history_db, indexed):
     first = models.Player(name="Same", position="WR", nfl_team="BUF", mfl_id="001")
     second = models.Player(name="Same", position="WR", nfl_team="BUF", sleeper_id="002")
     history_db.add_all([first, second])
     history_db.commit()
+    index = (
+        PlayerIdentityIndex(history_db.query(models.Player).all()) if indexed else None
+    )
     with pytest.raises(ValueError, match="different canonical players"):
-        find_existing_player(history_db, mfl_id="001", sleeper_id="002")
+        find_existing_player(
+            history_db, mfl_id="001", sleeper_id="002", identity_index=index
+        )
     with pytest.raises(ValueError, match="conflicts"):
         find_existing_player(
-            history_db, mfl_id="003", name="Same", position="WR", nfl_team="BUF"
+            history_db,
+            mfl_id="003",
+            name="Same",
+            position="WR",
+            nfl_team="BUF",
+            identity_index=index,
         )
     first.mfl_id = None
     history_db.commit()
     with pytest.raises(ValueError, match="Ambiguous"):
         find_existing_player(
-            history_db, mfl_id="003", name="Same", position="WR", nfl_team="BUF"
+            history_db,
+            mfl_id="003",
+            name="Same",
+            position="WR",
+            nfl_team="BUF",
+            identity_index=index,
         )
 
 
