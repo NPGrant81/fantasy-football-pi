@@ -7,12 +7,20 @@ with anti-enumeration and single-use enforcement.
 
 import hashlib
 import secrets
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from sqlalchemy.orm import Session
-from sqlalchemy import and_
+from sqlalchemy import and_, func
+from sqlalchemy.exc import SQLAlchemyError
 import importlib
+from backend.core import security
+from backend.models import AdminAuditLog
+from backend.schemas.password_reset import LocalPasswordResetIn
+
+
+logger = logging.getLogger("fantasy")
 
 # Import models with fallback
 try:
@@ -21,6 +29,55 @@ except ImportError:
     models = importlib.import_module("backend.models")
     User = models.User
     PasswordResetToken = models.PasswordResetToken
+
+
+def reset_password_by_local_operator(
+    db: Session, payload: LocalPasswordResetIn,
+) -> int:
+    """Reset an account through a trusted local operator, not a public API."""
+    user = db.query(User).filter(
+        func.lower(User.username) == payload.username.lower(),
+    ).with_for_update().one_or_none()
+    if user is None:
+        logger.warning("Local password reset rejected: account not found")
+        raise ValueError("Account not found")
+    if user.username.lower().startswith("hist_"):
+        logger.warning(
+            "Local password reset rejected for historical user_id=%s", user.id,
+        )
+        raise ValueError("Historical accounts cannot be reset")
+
+    password_hash = security.get_password_hash(
+        payload.new_password.get_secret_value(),
+    )
+    user_id = user.id
+    try:
+        user.hashed_password = password_hash
+        db.query(PasswordResetToken).filter(
+            PasswordResetToken.user_id == user_id,
+            PasswordResetToken.used_at.is_(None),
+        ).delete(synchronize_session=False)
+        db.add(AdminAuditLog(
+            actor_user_id=None,
+            actor_username="local-operator",
+            actor_is_superuser=False,
+            actor_is_commissioner=False,
+            action="auth.password_reset",
+            scope="account",
+            target_type="user",
+            target_id=str(user_id),
+            league_id=user.league_id,
+            metadata_json={"method": "local_console"},
+        ))
+        # This helper commits the password, token revocation and audit together.
+        security.revoke_all_user_refresh_tokens(db, user_id)
+    except SQLAlchemyError:
+        db.rollback()
+        logger.error("Local password reset failed for user_id=%s", user_id)
+        raise
+
+    logger.info("Local operator reset password for user_id=%s", user_id)
+    return user_id
 
 
 def hash_reset_token(token: str) -> str:

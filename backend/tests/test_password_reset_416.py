@@ -6,8 +6,14 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import create_engine
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+from pydantic import ValidationError
+
+from backend.schemas.password_reset import LocalPasswordResetIn
+from backend.scripts import reset_password as reset_command
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -160,3 +166,139 @@ def test_password_reset_confirm_weak_password(client, api_db, test_user):
 
     assert response.status_code == 400
     assert response.json()["detail"] == "Password must be at least 8 characters long"
+
+
+def test_local_reset_changes_only_target_and_revokes_recovery(api_db, test_user):
+    other_user = models.User(
+        username="other-user",
+        hashed_password=security.get_password_hash("OtherPassword123!"),
+    )
+    api_db.add(other_user)
+    api_db.commit()
+    recovery = password_reset_service.create_password_reset_request(api_db, test_user)
+    expires = datetime.now(timezone.utc) + timedelta(days=1)
+    for user in (test_user, other_user):
+        security.create_refresh_token_record(
+            api_db, user.id, f"test-refresh-{user.id}", expires,
+        )
+    old_hash = test_user.hashed_password
+    password = " NewPassword123! "
+    user_id = password_reset_service.reset_password_by_local_operator(
+        api_db,
+        LocalPasswordResetIn(username=" RESET-USER ", new_password=password),
+    )
+    api_db.expire_all()
+
+    assert user_id == test_user.id
+    assert test_user.hashed_password != old_hash
+    assert security.verify_password(password, test_user.hashed_password)
+    assert not security.verify_password("OldPassword123!", test_user.hashed_password)
+    assert security.verify_password("OtherPassword123!", other_user.hashed_password)
+    assert api_db.query(models.PasswordResetToken).filter(
+        models.PasswordResetToken.token_hash == password_reset_service.hash_reset_token(recovery),
+    ).count() == 0
+    tokens = {
+        token.user_id: token for token in api_db.query(models.RefreshToken).all()
+    }
+    assert tokens[test_user.id].revoked_at is not None
+    assert tokens[other_user.id].revoked_at is None
+    audit = api_db.query(models.AdminAuditLog).one()
+    assert audit.actor_user_id is None
+    assert audit.actor_username == "local-operator"
+    assert audit.target_id == str(test_user.id)
+
+
+@pytest.mark.parametrize("username", ["missing-user", "hist_2004_0001"])
+def test_local_reset_rejects_missing_and_historical_accounts(api_db, username):
+    if username.startswith("hist_"):
+        api_db.add(models.User(username=username, hashed_password="unchanged"))
+        api_db.commit()
+    with pytest.raises(ValueError):
+        password_reset_service.reset_password_by_local_operator(
+            api_db, LocalPasswordResetIn(
+                username=username, new_password="NewPassword123!",
+            ),
+        )
+    assert api_db.query(models.AdminAuditLog).count() == 0
+    if username.startswith("hist_"):
+        assert api_db.query(models.User).one().hashed_password == "unchanged"
+
+
+def test_local_reset_rolls_back_password_tokens_and_audit(api_db, test_user, monkeypatch):
+    old_hash = test_user.hashed_password
+    recovery = password_reset_service.create_password_reset_request(api_db, test_user)
+
+    def fail_commit(db, user_id):
+        raise SQLAlchemyError("Simulated database failure")
+
+    monkeypatch.setattr(security, "revoke_all_user_refresh_tokens", fail_commit)
+    with pytest.raises(SQLAlchemyError):
+        password_reset_service.reset_password_by_local_operator(
+            api_db, LocalPasswordResetIn(
+                username=test_user.username, new_password="NewPassword123!",
+            ),
+        )
+    api_db.expire_all()
+    assert test_user.hashed_password == old_hash
+    assert api_db.query(models.AdminAuditLog).count() == 0
+    assert api_db.query(models.PasswordResetToken).filter(
+        models.PasswordResetToken.token_hash == password_reset_service.hash_reset_token(recovery),
+    ).count() == 1
+
+
+@pytest.mark.parametrize("password", ["short", "a" * 73, "\U0001f512" * 19])
+def test_local_reset_validates_password_before_mutation(password):
+    with pytest.raises(ValidationError):
+        LocalPasswordResetIn(username="Admin", new_password=password)
+
+
+def test_local_reset_explicit_database_preserves_source_url(monkeypatch):
+    source_url = "postgresql://localhost/original_database"
+    monkeypatch.setenv("DATABASE_URL", source_url)
+    url = reset_command.local_database_url("isolated_review")
+    assert url.database == "isolated_review"
+    assert reset_command.resolve_database_url(
+        require_explicit=True, context="test",
+    ) == source_url
+
+
+@pytest.mark.parametrize("source_url", [
+    "postgresql://remote.example/original",
+    "sqlite:///test.db",
+    "postgresql://localhost/original?host=remote.example",
+    "postgresql://localhost/original?service=remote",
+])
+def test_local_reset_refuses_nonlocal_database(monkeypatch, source_url):
+    monkeypatch.setenv("DATABASE_URL", source_url)
+    with pytest.raises(ValueError, match="local PostgreSQL"):
+        reset_command.local_database_url("isolated_review")
+
+
+def test_local_reset_refuses_redirected_password_input(monkeypatch, capsys):
+    monkeypatch.setattr(reset_command.sys.stdin, "isatty", lambda: False)
+    with pytest.raises(SystemExit) as exc:
+        reset_command.main([
+            "--username", "Admin", "--database-name", "isolated_review",
+        ])
+    assert exc.value.code == 2
+    assert "redirected password input is refused" in capsys.readouterr().err
+
+
+def test_local_reset_confirmation_mismatch_never_reads_password(monkeypatch, capsys):
+    monkeypatch.setattr(reset_command.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(
+        reset_command, "local_database_url",
+        lambda _: make_url("postgresql://localhost/isolated_review"),
+    )
+    monkeypatch.setattr("builtins.input", lambda _: "wrong-target")
+
+    def unexpected_password_prompt(_):
+        pytest.fail("Password must not be requested before database confirmation")
+
+    monkeypatch.setattr(reset_command.getpass, "getpass", unexpected_password_prompt)
+    with pytest.raises(SystemExit) as exc:
+        reset_command.main([
+            "--username", "Admin", "--database-name", "isolated_review",
+        ])
+    assert exc.value.code == 2
+    assert "no password changed" in capsys.readouterr().err

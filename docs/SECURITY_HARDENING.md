@@ -44,6 +44,26 @@ production settings or operational controls have been verified.
   Treat coverage as partial until every required privileged operation is
   verified; the application-level log is not an immutable audit store.
 
+#### Local operator account recovery
+
+From an interactive terminal, run:
+
+```text
+python -m backend.scripts.reset_password --username <username> --database-name <database>
+```
+
+The command requires an explicitly configured localhost PostgreSQL connection
+without URL query options, an explicit database and account confirmation, and
+matching hidden password input. Never put passwords in commands or chat. A
+localhost connection does not by itself establish that the database is
+disposable; confirm the selected target before proceeding.
+
+The reset rejects historical accounts and records an operator audit entry.
+Password update, refresh-session revocation, and unused recovery-link removal
+are committed together. Existing access tokens remain valid until expiry.
+This is not a public reset endpoint, and the existing email reset does not
+deliver mail.
+
 ### CI security checks
 
 - `.github/workflows/dependency-check.yml` runs monthly, manually, and on
