@@ -108,6 +108,47 @@ def test_login_username_match_is_case_insensitive(client, api_db, monkeypatch):
     assert response.json()["owner_id"] == user.id
 
 
+def test_expired_access_cookie_can_refresh_and_resume_cookie_authenticated_writes(client, api_db, monkeypatch):
+    monkeypatch.setattr(
+        security,
+        "verify_password",
+        lambda plain_password, hashed_password: plain_password == "secret"
+        and hashed_password == "test-hash",
+    )
+    api_db.add(models.User(
+        username="expired-cookie-user",
+        email="expired-cookie-user@test.com",
+        hashed_password="test-hash",
+        league_id=1,
+    ))
+    api_db.commit()
+    monkeypatch.setattr(security, "ACCESS_TOKEN_EXPIRE_MINUTES", 0)
+    login = client.post(
+        "/auth/token",
+        data={"username": "expired-cookie-user", "password": "secret"},
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    assert login.status_code == 200
+    assert client.get("/auth/me").status_code == 401
+
+    for access_minutes in (0, 30):
+        monkeypatch.setattr(security, "ACCESS_TOKEN_EXPIRE_MINUTES", access_minutes)
+        renewed = client.post(
+            "/auth/refresh",
+            headers={"X-CSRF-Token": client.cookies.get("ffpi_csrf_token") or ""},
+        )
+        assert renewed.status_code == 200
+        assert client.get("/auth/me").status_code == (200 if access_minutes else 401)
+
+    write = client.put(
+        "/auth/email",
+        json={"email": "renewed-cookie-user@test.com"},
+        headers={"X-CSRF-Token": client.cookies.get("ffpi_csrf_token")},
+    )
+    assert write.status_code == 200
+    assert write.json()["email"] == "renewed-cookie-user@test.com"
+
+
 def test_csrf_required_for_cookie_authenticated_write_requests(client, api_db, monkeypatch):
     monkeypatch.setattr(
         security,
