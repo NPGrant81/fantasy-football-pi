@@ -1,6 +1,8 @@
 import os
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from decimal import Decimal
+from threading import Event
 from uuid import uuid4
 
 from alembic import command
@@ -303,6 +305,61 @@ def test_late_verification_failure_rolls_back_observations_accounts_bindings_and
     assert _contents(engine)[0] == before[0]
     with engine.connect() as c:
         assert script.TABLE not in sa.inspect(c).get_table_names(schema="public")
+
+
+def test_application_waits_for_concurrent_original_update_then_rechecks_baseline(
+    observation_copy, monkeypatch
+):
+    engine, name, report, decisions, teams = observation_copy
+    connection = engine.connect()
+    transaction = connection.begin()
+    settings = sa.Table(
+        "league_settings", sa.MetaData(), schema="public", autoload_with=connection
+    )
+    connection.execute(
+        settings.update()
+        .where(settings.c.league_id == 60)
+        .values(waiver_deadline="2025-12-02")
+    )
+    lock_attempted = Event()
+    locks_acquired = Event()
+    original_lock = script._lock_reviewed_tables
+
+    def signal_after_lock(connection, table_digests):
+        lock_attempted.set()
+        original_lock(connection, table_digests)
+        locks_acquired.set()
+
+    monkeypatch.setattr(script, "_lock_reviewed_tables", signal_after_lock)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            application = executor.submit(
+                script.apply_reviewed_history,
+                engine,
+                name,
+                report,
+                decisions,
+                teams,
+            )
+            assert lock_attempted.wait(timeout=5)
+            assert not locks_acquired.wait(timeout=0.25)
+            transaction.commit()
+            assert locks_acquired.wait(timeout=5)
+            with pytest.raises(ValueError, match="baseline changed"):
+                application.result(timeout=5)
+        with engine.connect() as check:
+            assert check.scalar(
+                sa.select(settings.c.waiver_deadline).where(
+                    settings.c.league_id == 60
+                )
+            ) == "2025-12-02"
+            assert script.TABLE not in sa.inspect(check).get_table_names(
+                schema="public"
+            )
+    finally:
+        if transaction.is_active:
+            transaction.rollback()
+        connection.close()
 
 
 def test_changed_target_approval_is_rejected_before_connection(observation_copy):

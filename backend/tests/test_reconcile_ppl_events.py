@@ -445,6 +445,23 @@ def test_missing_optional_raw_pick_is_an_explicit_event_blocker(event_evidence):
         script.approve_event_resolutions(report, decisions)
 
 
+@pytest.mark.parametrize("raw_cost", [None, "", "not-a-number"])
+def test_invalid_raw_cost_is_an_explicit_event_blocker(event_evidence, raw_cost):
+    row = event_evidence["native_seasons"][2024]["draftResults"][-1]
+    raw = json.loads(row["raw_pick"])
+    raw["cost"] = raw_cost
+    row["raw_pick"] = json.dumps(raw)
+
+    report, decisions = _approval(event_evidence)
+    assert any(
+        blocker.get("native_evidence_ref") == "native-hash:4"
+        and "raw_normalized_event_disagreement" in blocker.get("reasons", [])
+        for blocker in report["event_reconciliation_audit"]["blockers"]
+    )
+    with pytest.raises(ValueError, match="Unresolved event"):
+        script.approve_event_resolutions(report, decisions)
+
+
 def test_event_taxonomy_must_match_attribute_approval_hash(event_evidence):
     event_evidence["teams_path"].write_text("Team,TeamID\nPHI,3\nFA,9\n")
     with pytest.raises(ValueError, match="team taxonomy differs"):

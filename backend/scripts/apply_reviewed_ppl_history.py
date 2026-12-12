@@ -91,6 +91,22 @@ def _projected_original_digest(connection, table, player_bindings, created_users
     return len(hashes), hashlib.sha256(b"".join(sorted(hashes))).hexdigest()
 
 
+def _lock_reviewed_tables(connection, target_table_digests: dict[str, Any]) -> None:
+    names = set(target_table_digests)
+    names.add("alembic_version")
+    if any(not isinstance(name, str) or not name for name in names):
+        raise ValueError("Reviewed target table names must be nonempty strings.")
+    metadata = sa.MetaData()
+    preparer = connection.dialect.identifier_preparer
+    tables = [
+        preparer.format_table(sa.Table(name, metadata, schema="public"))
+        for name in sorted(names)
+    ]
+    connection.exec_driver_sql(
+        f"LOCK TABLE {', '.join(tables)} IN SHARE MODE"
+    )
+
+
 def apply_reviewed_history(
     engine: sa.Engine,
     expected_database: str,
@@ -157,12 +173,15 @@ def apply_reviewed_history(
         for row in resolution["season_franchises"]
         if row["disposition"] == "create_nonlogin_archival"
     }
+    # Under READ COMMITTED, verification reads after these locks see any writer
+    # that committed while lock acquisition was waiting.
     with engine.connect().execution_options(
-        isolation_level="SERIALIZABLE"
+        isolation_level="READ COMMITTED"
     ) as connection:
         with connection.begin():
             connection.scalar(sa.select(sa.func.set_config("lock_timeout", "5s", True)))
             connection.execute(sa.select(sa.func.pg_advisory_xact_lock(528, 7)))
+            _lock_reviewed_tables(connection, review["target_table_digests"])
             if (
                 connection.scalar(sa.select(sa.func.current_database()))
                 != expected_database

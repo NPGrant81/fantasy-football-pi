@@ -295,13 +295,21 @@ def build_event_audit(
             native_refs.add(ref)
             event = by_ref[ref]
             reasons = []
-            raw = json.loads(row.get("raw_pick") or "null")
+            raw_cost_matches = False
+            try:
+                raw = json.loads(row.get("raw_pick") or "null")
+                if isinstance(raw, dict):
+                    raw_cost_matches = _amount(raw.get("cost")) == _amount(
+                        row["winning_bid"]
+                    )
+            except (TypeError, ValueError):
+                raw = None
             if (
                 not isinstance(raw, dict)
                 or raw.get("player") != row["player_mfl_id"]
                 or raw.get("franchise") != row["franchise_id"]
                 or raw.get("source") != "auctionResults"
-                or _amount(raw.get("cost")) != _amount(row["winning_bid"])
+                or not raw_cost_matches
             ):
                 reasons.append("raw_normalized_event_disagreement")
             if event["status"] == "blocked":
