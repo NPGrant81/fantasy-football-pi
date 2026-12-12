@@ -33,6 +33,7 @@ export default defineConfig({
       'dist/**',
       'coverage/**',
       'scripts/visual-regression.test.mjs',
+      'scripts/run-e2e.test.mjs',
     ],
     coverage: {
       provider: 'v8',

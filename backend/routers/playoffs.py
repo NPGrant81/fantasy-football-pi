@@ -5,7 +5,8 @@ from typing import List, Optional, Dict, Any
 from datetime import datetime, timezone
 from ..database import get_db
 from .. import models
-from ..routers.league import fetch_league_owners_data
+from ..core.security import check_is_commissioner
+from ..routers.league import fetch_league_owners_data, _require_commissioner_in_league
 from ..services.standings_service import owner_standings_sort_key
 from ..services.validation_service import (
     validate_playoff_settings_boundary,
@@ -265,7 +266,7 @@ def _division_winner_owner_ids(owners_data: List[Dict[str, Any]]) -> set[int]:
     return winners
 
 # --- Helpers ---
-def _load_settings(db: Session, league_id: int) -> models.LeagueSettings:
+def _load_settings(db: Session, league_id: int, *, commit: bool = True) -> models.LeagueSettings:
     league = db.query(models.League).filter(models.League.id == league_id).first()
     if not league:
         raise HTTPException(status_code=404, detail="League not found")
@@ -273,9 +274,31 @@ def _load_settings(db: Session, league_id: int) -> models.LeagueSettings:
         # lazily create default settings
         league.settings = models.LeagueSettings(league_id=league.id)
         db.add(league.settings)
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         db.refresh(league.settings)
     return league.settings
+
+
+def _read_settings(db: Session, league_id: int) -> models.LeagueSettings:
+    settings = (
+        db.query(models.LeagueSettings)
+        .filter(models.LeagueSettings.league_id == league_id)
+        .first()
+    )
+    if settings:
+        return settings
+    fields = ("playoff_qualifiers", "playoff_reseed", "playoff_consolation", "playoff_tiebreakers")
+    defaults = {}
+    for field in fields:
+        default = models.LeagueSettings.__table__.c[field].default.arg
+        defaults[field] = default(None) if callable(default) else default
+    return models.LeagueSettings(
+        league_id=league_id,
+        **defaults,
+    )
 
 
 def _resolve_match_winner_id(match: Dict[str, Any]) -> Optional[int]:
@@ -405,12 +428,56 @@ def update_settings(payload: SettingsUpdateRequest, league_id: int = Query(...),
     )
 
 @router.post("/generate")
-def generate_bracket(req: GenerateRequest, db: Session = Depends(get_db)):
-    league = db.query(models.League).filter(models.League.id == req.league_id).first()
+def generate_bracket(
+    req: GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(check_is_commissioner),
+):
+    _require_commissioner_in_league(current_user, req.league_id)
+    req.season = _validate_season_year(req.season)
+    if req.season != datetime.now(timezone.utc).year:
+        raise HTTPException(
+            status_code=400,
+            detail="Historical brackets cannot be generated from current league data.",
+        )
+
+    if db.get_bind().dialect.name == "sqlite":
+        # Acquire SQLite's write lock before checking for an existing bracket.
+        db.query(models.League).filter(models.League.id == req.league_id).update(
+            {models.League.id: models.League.id}, synchronize_session=False
+        )
+    league = (
+        db.query(models.League)
+        .filter(models.League.id == req.league_id)
+        .with_for_update()
+        .first()
+    )
     if not league:
         raise HTTPException(status_code=404, detail="League not found")
 
-    settings = _load_settings(db, league.id)
+    existing_match = (
+        db.query(models.PlayoffMatch)
+        .filter(
+            models.PlayoffMatch.league_id == league.id,
+            models.PlayoffMatch.season == req.season,
+        )
+        .first()
+    )
+    existing_snapshot = (
+        db.query(models.PlayoffSnapshot)
+        .filter(
+            models.PlayoffSnapshot.league_id == league.id,
+            models.PlayoffSnapshot.season == req.season,
+        )
+        .first()
+    )
+    if existing_match or existing_snapshot:
+        raise HTTPException(
+            status_code=409,
+            detail="A bracket already exists for this league and season; existing progression was preserved.",
+        )
+
+    settings = _load_settings(db, league.id, commit=False)
     # build team list from owners using the league endpoint which already
     # computes and sorts by wins/pf etc.
     owners_data = fetch_league_owners_data(league_id=league.id, db=db)
@@ -431,12 +498,6 @@ def generate_bracket(req: GenerateRequest, db: Session = Depends(get_db)):
         bool(settings.playoff_consolation),
         division_winners,
     )
-
-    # clear any existing matches for this league/season
-    db.query(models.PlayoffMatch).filter(
-        models.PlayoffMatch.league_id == league.id,
-        models.PlayoffMatch.season == req.season,
-    ).delete()
 
     # persist championship matches
     for m in bracket.get("championship", []):
@@ -472,7 +533,7 @@ def generate_bracket(req: GenerateRequest, db: Session = Depends(get_db)):
             team_2_is_division_winner=m.get("team_2_is_division_winner", False),
         )
         db.add(pm)
-    db.commit()
+    db.flush()
 
     snapshot_payload = {
         "championship": [
@@ -541,6 +602,7 @@ def generate_bracket(req: GenerateRequest, db: Session = Depends(get_db)):
             source="snapshot",
         ),
     }
+    # Keep matches and their initial snapshot in the same transaction.
     db.add(
         models.PlayoffSnapshot(
             league_id=req.league_id,
@@ -624,18 +686,27 @@ def get_bracket(league_id: int = Query(...), season: int = Query(...), db: Sessi
             return snap_data
         raise HTTPException(status_code=404, detail="Bracket not found")
 
-    # convert to JSON structure
+    # Historical rows are the only trustworthy source when no snapshot exists.
+    historical_matches_fallback = season != current_year
     champ: List[Dict[str, Any]] = []
     stored_consolation: List[Dict[str, Any]] = []
-    owners_data = fetch_league_owners_data(league_id=league_id, db=db)
-    owner_by_id = {int(o["id"]): o for o in owners_data}
-    settings = _load_settings(db, league_id)
-    effective_qualifiers = _effective_playoff_qualifiers(
-        settings.playoff_qualifiers,
-        len(owners_data),
-    )
-    playoff_context = _build_playoff_context(owners_data, settings, effective_qualifiers)
-    division_winners = playoff_context["division_winner_ids"]
+    if historical_matches_fallback:
+        owner_by_id: Dict[int, Dict[str, Any]] = {}
+        settings = None
+        effective_qualifiers = None
+        playoff_context = None
+        division_winners: set[int] = set()
+    else:
+        owners_data = fetch_league_owners_data(league_id=league_id, db=db)
+        owner_by_id = {int(o["id"]): o for o in owners_data}
+        settings = _read_settings(db, league_id)
+        effective_qualifiers = _effective_playoff_qualifiers(
+            settings.playoff_qualifiers,
+            len(owners_data),
+        )
+        playoff_context = _build_playoff_context(owners_data, settings, effective_qualifiers)
+        division_winners = playoff_context["division_winner_ids"]
+
     for m in matches:
         team_1 = owner_by_id.get(int(m.team_1_id)) if m.team_1_id else None
         team_2 = owner_by_id.get(int(m.team_2_id)) if m.team_2_id else None
@@ -663,6 +734,8 @@ def get_bracket(league_id: int = Query(...), season: int = Query(...), db: Sessi
 
     if stored_consolation:
         consolation = stored_consolation
+    elif historical_matches_fallback:
+        consolation = []
     else:
         consolation = _build_consolation_payload(
             playoff_context["ordered_owners"],
@@ -678,22 +751,27 @@ def get_bracket(league_id: int = Query(...), season: int = Query(...), db: Sessi
 
     warnings: List[str] = []
     source = "matches"
-    if season != current_year and not snap:
+    if historical_matches_fallback:
         source = "matches_fallback"
         warnings.append(
-            "Historical season snapshot is unavailable; bracket rendered from playoff match rows and current league settings where season-specific settings were not captured."
+            "Historical season snapshot is unavailable; only persisted playoff match rows are shown. "
+            "Current standings and settings were not applied."
         )
     return {
         "championship": champ,
         "consolation": consolation,
         "champion": _build_winner_summary(champ, owner_by_id),
         "toilet_bowl_winner": _build_winner_summary(consolation, owner_by_id),
-        "seeding_policy": _build_seeding_policy_payload(
-            settings=settings,
-            playoff_context=playoff_context,
-            championship_matches=champ,
-            consolation_matches=consolation,
-            qualifiers=effective_qualifiers,
+        "seeding_policy": (
+            None
+            if historical_matches_fallback
+            else _build_seeding_policy_payload(
+                settings=settings,
+                playoff_context=playoff_context,
+                championship_matches=champ,
+                consolation_matches=consolation,
+                qualifiers=effective_qualifiers,
+            )
         ),
         "meta": _build_meta_payload(
             league_id=league_id,

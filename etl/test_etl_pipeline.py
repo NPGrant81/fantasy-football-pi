@@ -13,6 +13,12 @@ import logging
 import json
 import traceback
 from datetime import UTC, datetime
+import pytest
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("FFPI_RUN_LIVE_ETL_TESTS") != "1",
+    reason="Live ETL writes require explicit FFPI_RUN_LIVE_ETL_TESTS=1 opt-in",
+)
 
 # yahoo_oauth is an optional third‑party dependency; if it's not installed the
 # Yahoo-related tests should be skipped rather than causing an import error.

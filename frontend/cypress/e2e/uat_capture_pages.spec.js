@@ -152,6 +152,16 @@ describe('UAT deck screenshot capture', () => {
       body: owners,
     });
 
+    cy.intercept('GET', '**/playoffs/seasons*', {
+      statusCode: 200,
+      body: [],
+    });
+
+    cy.intercept('GET', '**/playoffs/bracket*', {
+      statusCode: 404,
+      body: { detail: 'Bracket not found' },
+    });
+
     cy.intercept('GET', '**/players/', {
       statusCode: 200,
       body: [],
@@ -429,6 +439,8 @@ describe('UAT deck screenshot capture', () => {
     captureStable('uat_analytics_trade_analyzer_page', 'League Analytics');
 
     navigateInApp('/playoffs');
+    cy.contains('No bracket data for season').should('be.visible');
+    cy.contains('button', 'Generate bracket').should('be.visible');
     captureStable('uat_playoff_bracket_page');
 
     navigateInApp('/commissioner');

@@ -2,7 +2,7 @@ import os
 import time
 import logging
 import requests
-from jose import jwt
+import jwt
 
 GITHUB_API_BASE = "https://api.github.com"
 DEFAULT_REPO = "NPGrant81/fantasy-football-pi"

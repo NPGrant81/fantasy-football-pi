@@ -10,7 +10,7 @@ import {
 
 /* ignore-breakpoints */
 
-export default function PlayoffBracket({ username, leagueId, setSubHeader }) {
+export default function PlayoffBracket({ username, leagueId, setSubHeader, isCommissioner }) {
   const [leagueName, setLeagueName] = React.useState('');
 
   // fetch league name for display
@@ -51,7 +51,11 @@ export default function PlayoffBracket({ username, leagueId, setSubHeader }) {
         </Link>
       </div>
       <div className={cardSurface}>
-        <BracketAccordion leagueId={leagueId} showHistoricalToggle={false} />
+        <BracketAccordion
+          leagueId={leagueId}
+          showHistoricalToggle={false}
+          canGenerate={isCommissioner}
+        />
       </div>
     </PageTemplate>
   );

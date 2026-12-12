@@ -22,6 +22,70 @@ def test_frontend_ci_requires_full_suite():
     assert unit["run"].strip() == "npm run test:coverage -- --run"
 
 
+def test_recovery_clients_match_postgresql_service_before_restore_checks():
+    job = workflow("ci.yml")["jobs"]["test"]
+    assert job["services"]["postgres"]["image"] == "postgres:15"
+    steps = job["steps"]
+    alignment = next(
+        step for step in steps if step.get("name") == "Align PostgreSQL recovery clients with test server"
+    )
+    assert "postgresql-client-15" in alignment["run"]
+    assert "https://apt.postgresql.org/pub/repos/apt" in alignment["run"]
+    assert "${VERSION_CODENAME}-pgdg" in alignment["run"]
+    assert "signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc" in alignment["run"]
+    assert "gpg --show-keys --with-colons" in alignment["run"]
+    assert "B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8" in alignment["run"]
+    assert alignment["run"].index("pgdg.list") < alignment["run"].index("install --yes postgresql-client-15")
+    assert 'echo "/usr/lib/postgresql/15/bin" >> "$GITHUB_PATH"' in alignment["run"]
+    assert "pg_dump --version" in alignment["run"]
+    assert "pg_restore --version" in alignment["run"]
+    recovery = next(step for step in steps if "tests/test_backup_restore.py" in step.get("run", ""))
+    assert steps.index(alignment) < steps.index(recovery)
+
+
+def test_dependency_audits_block_pr_findings_and_preserve_failure_reports():
+    jobs = workflow("dependency-check.yml")["jobs"]
+    backend_steps = jobs["backend-security-audit"]["steps"]
+    installation = next(step for step in backend_steps if step.get("name") == "Install requirements")
+    for manifest in ("backend/requirements-lock.txt", "backend/requirements-validation.txt", "etl/requirements.txt"):
+        assert manifest in installation["run"]
+    audit = next(step for step in backend_steps if step.get("name") == "Run dependency checker")
+    assert "--lock-file --fail-on-audit" in audit["run"]
+    assert not audit.get("if") and not audit.get("continue-on-error")
+    upload = next(step for step in backend_steps if step.get("name") == "Upload report")
+    assert upload["if"] == "always()"
+    frontend_audits = [
+        step for step in jobs["frontend-security-audit"]["steps"]
+        if "npm audit" in step.get("run", "")
+    ]
+    assert len(frontend_audits) == 1
+    assert frontend_audits[0]["run"] == "npm audit --audit-level=moderate"
+    assert not frontend_audits[0].get("if") and not frontend_audits[0].get("continue-on-error")
+
+
+def test_e2e_lifecycle_tests_run_outside_jsdom_and_ci_owns_frontend_pid():
+    jobs = workflow("ci.yml")["jobs"]
+    assert any(
+        step.get("run") == "npm run test:e2e-runner"
+        for step in jobs["frontend-test"]["steps"]
+    )
+    startup = next(step for step in jobs["e2e"]["steps"] if step.get("name") == "Start frontend server")
+    assert "node node_modules/vite/bin/vite.js" in startup["run"]
+    assert "npm run dev" not in startup["run"]
+
+
+def test_contributor_frontend_jobs_use_a_supported_node_runtime_and_owned_e2e_runner():
+    jobs = workflow("ci-contributor.yml")["jobs"]
+    for name in ("frontend-tests", "e2e"):
+        setup = next(
+            step for step in jobs[name]["steps"] if step.get("uses", "").startswith("actions/setup-node@")
+        )
+        assert setup["with"]["node-version"] == "24"
+    e2e = next(step for step in jobs["e2e"]["steps"] if "npm run e2e" in step.get("run", ""))
+    assert "npm start" not in e2e["run"]
+    assert "sleep 10" not in e2e["run"]
+
+
 def test_canonical_migration_layout_gate_runs_for_every_change():
     jobs = workflow("ci.yml")["jobs"]
     migration_layout = jobs["migration-layout"]

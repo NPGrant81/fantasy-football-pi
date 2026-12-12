@@ -1,11 +1,7 @@
 name: "Sync NFL Rosters"
 
 on:
-  schedule:
-    # Tuesdays 06:00 UTC (off-peak, after Monday Night Football resolves)
-    - cron: "0 6 * * 2"
-    # Fridays 06:00 UTC (catch mid-week cuts, injury designations, trades)
-    - cron: "0 6 * * 5"
+  # Restore the Tuesday and Friday 06:00 UTC schedules when production is ready.
   workflow_dispatch:
     inputs:
       reason:
