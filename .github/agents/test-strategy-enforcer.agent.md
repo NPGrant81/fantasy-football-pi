@@ -18,6 +18,11 @@ You enforce reliable test strategy and regression coverage.
 3. Verify frontend tests mock API clients consistently.
 4. Detect brittle tests and shared-state leakage patterns.
 5. Ensure validation architecture tests run when validation paths change.
+6. For admin workflows, cover cross-league and role-denied mutations with unchanged persisted
+   state, budget read/write failures and ledger effects, trade-rule enforcement, and invitation
+   delivery failures. Use disposable fixtures and mock external providers, not internal contracts.
+7. Map missing scenarios to explicit pending matrix entries; configuration-only assertions,
+   mocked component tests, and a skill document are not end-to-end or CI evidence.
 
 ## Constraints
 - Do not use broad snapshot additions as a substitute for behavior assertions.
