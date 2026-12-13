@@ -30,6 +30,32 @@ Optional checks:
 
 ## Standard Migration Flow (API-Available Seasons)
 
+### Read-only cross-year player identity research (#529)
+
+Before approving ambiguous player mappings, collect evidence from exported
+`players/<year>.csv` snapshots. This command does not use the database or network,
+change the source review, approve decisions, or choose canonical Player IDs:
+
+```powershell
+python -m backend.scripts.analyze_mfl_identity_history `
+  --review backend\exports\history_import_results_2002_2010\mfl_player_identity_review_fa_status_20261007.csv `
+  --input-root backend\exports\history_api_2002_2011_recheck_20261006 `
+  --start-year 2002 --end-year 2011 `
+  --output-dir backend\exports\identity_research_2004
+```
+
+The output directory must not already exist. Open `review.html` for expandable
+per-player evidence, `review.csv` for the decision queue, or `evidence.json` for
+full observations, input hashes, and source file/line provenance. Missing and
+empty snapshots are reported explicitly. Same-ID name/position disagreements
+are flagged; same-name records with different MFL IDs remain distinct.
+
+Cross-year teams are research hints, not identity proofs. `FA` is a status, not
+a canonical team. Absence from these snapshots does not justify exclusion.
+Canonical candidate details and trustworthy identity evidence must still be
+checked before an authorized reviewer records approved `map` or `exclude`
+decisions in a separate artifact. Research output alone does not unblock apply.
+
 Example season range: 2004-2026.
 
 1. Extract CSV and raw JSON:

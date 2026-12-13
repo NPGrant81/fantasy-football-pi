@@ -282,7 +282,7 @@ lanes:
 
   etl:
     description: ETL pipeline, MFL import/export, and data extraction tests
-    runner: .venv/bin/pytest etl/ backend/tests/test_apply_mfl_draft_backfill_sheet.py backend/tests/test_archive_mfl_*.py backend/tests/test_extract_mfl_*.py backend/tests/test_load_mfl_*.py backend/tests/test_mfl_*.py backend/tests/test_normalize_mfl_*.py backend/tests/test_prepare_mfl_*.py backend/tests/test_resolve_mfl_*.py backend/tests/test_restore_mfl_*.py backend/tests/test_stage_mfl_*.py
+    runner: .venv/bin/pytest etl/ backend/tests/test_analyze_mfl_identity_history.py backend/tests/test_apply_mfl_draft_backfill_sheet.py backend/tests/test_archive_mfl_*.py backend/tests/test_extract_mfl_*.py backend/tests/test_load_mfl_*.py backend/tests/test_mfl_*.py backend/tests/test_normalize_mfl_*.py backend/tests/test_prepare_mfl_*.py backend/tests/test_resolve_mfl_*.py backend/tests/test_restore_mfl_*.py backend/tests/test_stage_mfl_*.py
     files:
       - file: etl/test_etl_pipeline.py
         domain: etl
@@ -318,6 +318,9 @@ lanes:
         status: active
         notes: pre-prod integration; may need live credentials
       - file: backend/tests/test_apply_mfl_draft_backfill_sheet.py
+        domain: etl
+        status: active
+      - file: backend/tests/test_analyze_mfl_identity_history.py
         domain: etl
         status: active
       - file: backend/tests/test_archive_mfl_csv_exports.py
