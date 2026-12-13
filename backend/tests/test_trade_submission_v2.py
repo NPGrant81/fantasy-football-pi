@@ -64,6 +64,42 @@ class CU:
         self.future_draft_budget = user.future_draft_budget
 
 
+@pytest.mark.parametrize("side", ["A", "B"])
+@pytest.mark.parametrize(
+    "username,flag", [("hist_2025_0001", False), ("renamed-archive", True)]
+)
+def test_submit_trade_v2_rejects_historical_participants(
+    side, username, flag, monkeypatch
+):
+    monkeypatch.setattr(
+        "backend.routers.trades.notify_trade_submitted", lambda **kwargs: None
+    )
+    with setup_db() as db:
+        league = make_league(db)
+        team_a = make_user(db, league, "a", budget=30)
+        team_b = make_user(db, league, "b", budget=20)
+        make_pick(db, league.id, team_a.id, make_player(db, "A fixture").id)
+        make_pick(db, league.id, team_b.id, make_player(db, "B fixture").id)
+        archive = team_a if side == "A" else team_b
+        archive.username = username
+        archive.is_historical_stub = flag
+        db.commit()
+        payload = TradeSubmissionCreate(
+            team_a_id=team_a.id,
+            team_b_id=team_b.id,
+            assets_from_a=[TradeAssetCreate(asset_type="DRAFT_DOLLARS", amount=10)],
+            assets_from_b=[TradeAssetCreate(asset_type="DRAFT_DOLLARS", amount=5)],
+        )
+        with pytest.raises(HTTPException) as exc:
+            submit_trade_v2(league.id, payload, db=db, current_user=CU(team_a))
+        assert exc.value.status_code == 403
+        assert "Historical accounts" in exc.value.detail
+        assert db.query(models.Trade).count() == 0
+        assert db.query(models.TradeAsset).count() == 0
+        assert db.query(models.TradeEvent).count() == 0
+        assert (team_a.future_draft_budget, team_b.future_draft_budget) == (30, 20)
+
+
 def test_submit_trade_v2_creates_pending_trade_and_assets(monkeypatch):
     db = setup_db()
     league = make_league(db)

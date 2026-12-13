@@ -26,7 +26,7 @@ def db_session():
 
 
 def make_league(db):
-    league = models.League(name="Waiver League")
+    league = models.League(name="Waiver League", current_season=2026)
     db.add(league)
     db.commit()
     db.refresh(league)
@@ -53,6 +53,16 @@ def test_process_claim_writes_faab_ledger_entry(db_session):
     league = make_league(db_session)
     user = make_user(db_session, league, "waiver-owner-1")
     target = make_player(db_session, "Target")
+    budget = models.WaiverBudget(
+        league_id=league.id,
+        owner_id=user.id,
+        year=league.current_season,
+        starting_budget=100,
+        remaining_budget=100,
+        spent_budget=0,
+    )
+    db_session.add(budget)
+    db_session.commit()
 
     pick = process_claim(db_session, user=user, player_id=target.id, bid=12)
 
@@ -73,6 +83,66 @@ def test_process_claim_writes_faab_ledger_entry(db_session):
     assert ledger_entries[0].amount == 12
     assert ledger_entries[0].from_owner_id == user.id
     assert ledger_entries[0].to_owner_id is None
+    assert budget.remaining_budget == 88
+    assert budget.spent_budget == 12
+
+
+@pytest.mark.parametrize("prior_year", [None, 2029])
+@pytest.mark.parametrize("prior_credit", [False, True])
+def test_positive_claim_requires_active_season_funding(
+    db_session, prior_year, prior_credit
+):
+    league = make_league(db_session)
+    league.current_season = 2030
+    user = make_user(db_session, league)
+    target = make_player(db_session, "Unfunded target")
+    budget = models.WaiverBudget(
+        league_id=league.id,
+        owner_id=user.id,
+        year=prior_year,
+        starting_budget=100,
+        remaining_budget=100,
+        spent_budget=0,
+    )
+    db_session.add(budget)
+    if prior_credit:
+        db_session.add(
+            models.EconomicLedger(
+                league_id=league.id,
+                season_year=prior_year,
+                currency_type="FAAB",
+                to_owner_id=user.id,
+                amount=100,
+                transaction_type="SEASON_ALLOCATION",
+            )
+        )
+    db_session.commit()
+    with pytest.raises(HTTPException) as exc:
+        process_claim(db_session, user, target.id, 12)
+    assert exc.value.status_code == 400
+    assert "FAAB" in exc.value.detail
+    assert budget.remaining_budget == 100
+    assert budget.spent_budget == 0
+    assert db_session.query(models.DraftPick).count() == 0
+    assert db_session.query(models.TransactionHistory).count() == 0
+    assert (
+        db_session.query(models.EconomicLedger)
+        .filter_by(transaction_type="WAIVER_CLAIM_BID")
+        .count()
+        == 0
+    )
+
+
+def test_priority_zero_bid_claim_needs_no_faab_allocation(db_session):
+    league = make_league(db_session)
+    user = make_user(db_session, league)
+    target = make_player(db_session, "Priority target")
+    db_session.add(models.LeagueSettings(league_id=league.id, waiver_system="PRIORITY"))
+    db_session.commit()
+    pick = process_claim(db_session, user, target.id, 0)
+    assert pick.owner_id == user.id
+    assert pick.amount == 0
+    assert db_session.query(models.EconomicLedger).count() == 0
 
 
 def test_process_claim_rejects_when_ledger_balance_insufficient(db_session):

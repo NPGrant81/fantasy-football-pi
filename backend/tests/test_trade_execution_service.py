@@ -94,7 +94,51 @@ def create_pending_trade(db, league, team_a, team_b, assets_a, assets_b):
     return trade
 
 
+@pytest.mark.parametrize("side", ["A", "B"])
+@pytest.mark.parametrize(
+    "username,flag", [("hist_2025_0001", False), ("renamed-archive", True)]
+)
+def test_pending_trade_cannot_execute_with_historical_participants(
+    side, username, flag
+):
+    with setup_db() as db:
+        league = make_league(db)
+        team_a = make_user(db, league, "a", budget=30)
+        team_b = make_user(db, league, "b", budget=20)
+        player = make_player(db, "Fixture player")
+        player_pick = make_pick(db, league.id, team_a.id, player.id)
+        future_pick = make_pick(db, league.id, team_b.id)
+        trade = create_pending_trade(
+            db,
+            league,
+            team_a,
+            team_b,
+            assets_a=[
+                {"asset_type": "PLAYER", "player_id": player.id},
+                {"asset_type": "DRAFT_DOLLARS", "amount": 10},
+            ],
+            assets_b=[
+                {"asset_type": "DRAFT_PICK", "draft_pick_id": future_pick.id},
+                {"asset_type": "DRAFT_DOLLARS", "amount": 5},
+            ],
+        )
+        archive = team_a if side == "A" else team_b
+        archive.username = username
+        archive.is_historical_stub = flag
+        db.commit()
+        with pytest.raises(ValueError, match="Historical accounts"):
+            execute_trade_v2_approval(db, trade_id=trade.id, approver_id=team_a.id)
+        assert trade.status == "PENDING"
+        assert player_pick.owner_id == team_a.id
+        assert future_pick.owner_id == team_b.id
+        assert (team_a.future_draft_budget, team_b.future_draft_budget) == (30, 20)
+        assert db.query(models.EconomicLedger).count() == 0
+        assert db.query(models.TransactionHistory).count() == 0
+        assert db.query(models.TradeEvent).count() == 0
+
+
 # ─── Happy path tests ─────────────────────────────────────────────────────────
+
 
 def test_execute_player_swap_transfers_ownership():
     """Players are moved to correct owners after approval."""

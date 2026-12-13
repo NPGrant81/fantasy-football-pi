@@ -1,7 +1,7 @@
 import csv
 import json
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -16,6 +16,77 @@ def _write_csv(path, rows):
         writer = csv.DictWriter(handle, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(rows)
+
+
+def test_catalog_import_preloads_players_once_across_seasons(tmp_path, monkeypatch):
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    factory = sessionmaker(bind=engine)
+    models.Base.metadata.create_all(engine)
+    with factory() as db:
+        db.add(models.League(id=1, name="Catalog fixture"))
+        db.add_all(
+            models.Player(name=f"Player {i}", position="RB", nfl_team="BUF")
+            for i in range(10)
+        )
+        db.add(
+            models.Player(
+                name="Former name", position="RB", nfl_team="KC", mfl_id="0010"
+            )
+        )
+        db.commit()
+    monkeypatch.setattr(import_mfl_csv, "SessionLocal", factory)
+    for season in (2024, 2025):
+        _write_csv(
+            tmp_path / "players" / f"{season}.csv",
+            [
+                {
+                    "season": str(season),
+                    "league_id": "11422",
+                    "player_mfl_id": f"{i:04d}",
+                    "player_name": f"Player {i}",
+                    "position": "RB",
+                    "nfl_team": "BUF",
+                }
+                for i in range(200)
+            ],
+        )
+    player_selects = []
+
+    def capture(connection, cursor, statement, parameters, context, executemany):
+        if (
+            statement.lstrip().upper().startswith("SELECT")
+            and "FROM PLAYERS" in statement.upper()
+        ):
+            player_selects.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        result = import_mfl_csv.run_import_mfl_csv(
+            input_root=str(tmp_path),
+            target_league_id=1,
+            start_year=2024,
+            end_year=2025,
+            dry_run=False,
+            source_mode="csv",
+        )
+        event.remove(engine, "before_cursor_execute", capture)
+        assert len(player_selects) == 1
+        assert result["players_inserted"] == 189
+        assert result["players_matched"] == 211
+        with factory() as db:
+            assert db.query(models.Player).count() == 200
+            assert (
+                db.query(models.Player).filter_by(mfl_id="0010").one().name
+                == "Former name"
+            )
+            assert (
+                db.query(models.Player).filter_by(mfl_id="0000").one().name
+                == "Player 0"
+            )
+    finally:
+        if event.contains(engine, "before_cursor_execute", capture):
+            event.remove(engine, "before_cursor_execute", capture)
+        engine.dispose()
 
 
 def test_run_mfl_history_extract_writes_raw_and_normalized_files(tmp_path, monkeypatch):
@@ -206,6 +277,8 @@ def test_import_and_reconcile_mfl_csv_round_trip(tmp_path, monkeypatch):
     assert import_summary["players_inserted"] == 1
     assert import_summary["draft_picks_inserted"] == 2
     assert import_summary["draft_picks_skipped"] == 0
+    with TestingSessionLocal() as verify:
+        assert {player.mfl_id for player in verify.query(models.Player).all()} == {"1001", "1002"}
 
     monkeypatch.setenv("FFPI_ALLOW_LEGACY_CSV_PIPELINE", "1")
     reconcile_output = tmp_path / "reconcile.json"

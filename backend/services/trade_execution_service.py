@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from sqlalchemy.orm import Session
 
 from .. import models
+from ..core.security import is_historical_account
 from .ledger_service import record_ledger_entry
 from .trade_event_service import record_trade_event
 from .transaction_service import log_transaction
@@ -49,6 +50,8 @@ def execute_trade_v2_approval(
     team_b = db.query(models.User).filter(models.User.id == trade.team_b_id).first()
     if not team_a or not team_b:
         raise ValueError("One or more teams on this trade no longer exist")
+    if is_historical_account(team_a) or is_historical_account(team_b):
+        raise ValueError("Historical accounts cannot participate in trades")
 
     side_a, side_b = _assets_by_side(trade)
 
