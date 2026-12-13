@@ -253,9 +253,12 @@ PR into path buckets, and each workflow gates its jobs on `needs.detect.outputs.
   filters — a workflow skipped by `paths:` never reports a status and would leave
   a required check permanently pending.
 
-### Local pre-commit checks
+### Local pre-push checks
+Run the smallest relevant tests first, expanding for affected integrations and risk.
+The following are full local checks when warranted, not a requirement to repeat them
+before every push. Required CI checks must still pass before merge.
 ```bash
-# Run before pushing to catch issues early
+# Full local checks when appropriate
 cd backend && python -m pytest
 cd frontend && npm run lint && npm test -- --run && npm run build
 ```
@@ -319,7 +322,7 @@ Issue comment template:
 ## Always Do
 - Create a branch for every change — never commit directly to `main`
 - Include `Closes #N` in the PR body for every issue being addressed
-- Run the local test suite before pushing
+- Run appropriate local tests before pushing; expand for risk and required validation
 - When prompted to sync/rebase, use the safe stash -> update main -> rebase -> restore flow above
 - Reference the parent issue when working on sub-stories
 - Keep commits atomic — one logical change per commit
