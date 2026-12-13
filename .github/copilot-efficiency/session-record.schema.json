@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Copilot efficiency coordination record",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "metrics"],
+  "properties": {
+    "schema_version": {"const": "2.0"},
+    "task": {"type": "string"},
+    "outcome": {"enum": ["passed", "failed", "blocked", "interrupted", "not_run", null]},
+    "context": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "files": {"type": "array", "items": {"type": "string"}},
+        "dependencies": {"type": "array", "items": {"type": "string"}},
+        "test_candidates": {"type": "array", "items": {"type": "string"}},
+        "unknowns": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "tests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["selector", "outcome", "reason"],
+        "properties": {
+          "selector": {"type": "string"},
+          "outcome": {"enum": ["passed", "failed", "skipped", "not_run", "interrupted"]},
+          "reason": {"type": "string"},
+          "revision": {"type": "string"},
+          "environment": {"type": "string"}
+        }
+      }
+    },
+    "recommendations": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["target", "evidence", "proposal", "tradeoff", "validation", "status"],
+        "properties": {
+          "target": {"type": "string"},
+          "evidence": {"type": "string"},
+          "proposal": {"type": "string"},
+          "tradeoff": {"type": "string"},
+          "validation": {"type": "string"},
+          "status": {"enum": ["proposed", "approved", "rejected", "validated"]}
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "tool_starts", "tool_completions", "tool_failures", "usage_records", "input_tokens", "output_tokens"],
+      "properties": {
+        "source": {"const": "local session events"},
+        "tool_starts": {"$ref": "#/$defs/count"},
+        "tool_completions": {"$ref": "#/$defs/count"},
+        "tool_failures": {"$ref": "#/$defs/count"},
+        "usage_records": {"$ref": "#/$defs/count"},
+        "input_tokens": {"$ref": "#/$defs/count"},
+        "output_tokens": {"$ref": "#/$defs/count"},
+        "duplicate_reads": {"$ref": "#/$defs/count"},
+        "duplicate_tests": {"$ref": "#/$defs/count"},
+        "premium_requests": {"$ref": "#/$defs/count"}
+      }
+    }
+  },
+  "$defs": {
+    "count": {"type": ["integer", "null"], "minimum": 0}
+  }
+}

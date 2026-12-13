@@ -1,0 +1,23 @@
+{
+  "version": "2.0",
+  "optimization_mode": "balanced",
+  "improvement_mode": "semi-automatic",
+  "coordinator": "coding-workflow-optimizer",
+  "record_schema": "session-record.schema.json",
+  "record_location": "host session artifact area",
+  "context": {
+    "progressive_loading": true,
+    "avoid_duplicate_reads": true
+  },
+  "testing": {
+    "targeted_tests_first": true,
+    "avoid_duplicate_tests": true,
+    "full_suite_on_every_edit": false,
+    "preserve_required_ci_checks": true
+  },
+  "auditing": {
+    "review_frequency": "weekly when requested or invoked by an approved hook",
+    "instruction_review_frequency": "monthly when requested",
+    "automatic_policy_changes": false
+  }
+}
