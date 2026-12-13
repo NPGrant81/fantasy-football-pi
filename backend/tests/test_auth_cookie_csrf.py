@@ -348,9 +348,19 @@ def test_refresh_rotates_refresh_token_and_issues_new_access_token(client, api_d
     assert old_refresh_token
     assert csrf_token
 
+    commit_count = 0
+    original_commit = api_db.commit
+
+    def count_commit():
+        nonlocal commit_count
+        commit_count += 1
+        original_commit()
+
+    monkeypatch.setattr(api_db, "commit", count_commit)
     refresh = client.post("/auth/refresh", headers={"X-CSRF-Token": csrf_token})
     assert refresh.status_code == 200
     assert refresh.json().get("access_token")
+    assert commit_count == 1
 
     new_refresh_token = refresh.cookies.get("ffpi_refresh_token")
     assert new_refresh_token

@@ -57,10 +57,14 @@ without URL query options, an explicit database and account confirmation, and
 matching hidden password input. Never put passwords in commands or chat. A
 localhost connection does not by itself establish that the database is
 disposable; confirm the selected target before proceeding.
+The command refuses ambient libpq routing settings and aborts if the terminal
+cannot disable password echo.
 
 The reset rejects historical accounts and records an operator audit entry.
 Password update, refresh-session revocation, and unused recovery-link removal
 are committed together. Existing access tokens remain valid until expiry.
+PostgreSQL user-row locks serialize recovery with login, refresh rotation,
+and public reset confirmation; SQLite does not provide equivalent row locks.
 This is not a public reset endpoint, and the existing email reset does not
 deliver mail.
 

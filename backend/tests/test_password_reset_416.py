@@ -1,6 +1,7 @@
 """Tests for password reset functionality (Issue #416)."""
 
 import sys
+import warnings
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
@@ -131,9 +132,24 @@ def test_password_reset_request_anti_enumeration(client, api_db, test_user):
     assert len(tokens) == 1
 
 
-def test_password_reset_confirm_success(client, api_db, test_user):
+def test_password_reset_confirm_success(client, api_db, test_user, monkeypatch):
     token = password_reset_service.create_password_reset_request(api_db, test_user)
+    refresh = security.create_refresh_token_record(
+        api_db,
+        test_user.id,
+        "reset-confirm-refresh",
+        datetime.now(timezone.utc) + timedelta(days=1),
+    )
     new_password = "NewPassword123!"
+    commit_count = 0
+    original_commit = api_db.commit
+
+    def count_commit():
+        nonlocal commit_count
+        commit_count += 1
+        original_commit()
+
+    monkeypatch.setattr(api_db, "commit", count_commit)
 
     response = client.post(
         "/auth/password-reset-confirm",
@@ -145,6 +161,14 @@ def test_password_reset_confirm_success(client, api_db, test_user):
 
     api_db.refresh(test_user)
     assert security.verify_password(new_password, test_user.hashed_password)
+    reset_record = api_db.query(models.PasswordResetToken).filter(
+        models.PasswordResetToken.token_hash
+        == password_reset_service.hash_reset_token(token),
+    ).one()
+    assert reset_record.used_at is not None
+    api_db.refresh(refresh)
+    assert refresh.revoked_at is not None
+    assert commit_count == 1
 
 
 def test_password_reset_confirm_invalid_token(client):
@@ -155,6 +179,29 @@ def test_password_reset_confirm_invalid_token(client):
 
     assert response.status_code == 400
     assert response.json()["detail"] == "Invalid or expired reset token"
+
+
+def test_public_reset_rolls_back_token_password_and_refresh(api_db, test_user, monkeypatch):
+    token = password_reset_service.create_password_reset_request(api_db, test_user)
+    refresh = security.create_refresh_token_record(
+        api_db, test_user.id, "rollback-refresh", datetime.now(timezone.utc) + timedelta(days=1),
+    )
+    old_hash = test_user.hashed_password
+
+    def fail_commit():
+        raise SQLAlchemyError("Simulated database failure")
+
+    monkeypatch.setattr(api_db, "commit", fail_commit)
+    with pytest.raises(SQLAlchemyError):
+        password_reset_service.confirm_password_reset_by_token(
+            api_db, token, "NewPassword123!",
+        )
+    api_db.expire_all()
+    assert test_user.hashed_password == old_hash
+    assert refresh.revoked_at is None
+    assert api_db.query(models.PasswordResetToken).filter_by(
+        token_hash=password_reset_service.hash_reset_token(token)
+    ).one().used_at is None
 
 
 def test_password_reset_confirm_weak_password(client, api_db, test_user):
@@ -253,6 +300,8 @@ def test_local_reset_validates_password_before_mutation(password):
 
 
 def test_local_reset_explicit_database_preserves_source_url(monkeypatch):
+    for key in reset_command.LIBPQ_ROUTING_ENVIRONMENT:
+        monkeypatch.delenv(key, raising=False)
     source_url = "postgresql://localhost/original_database"
     monkeypatch.setenv("DATABASE_URL", source_url)
     url = reset_command.local_database_url("isolated_review")
@@ -269,8 +318,21 @@ def test_local_reset_explicit_database_preserves_source_url(monkeypatch):
     "postgresql://localhost/original?service=remote",
 ])
 def test_local_reset_refuses_nonlocal_database(monkeypatch, source_url):
+    for key in reset_command.LIBPQ_ROUTING_ENVIRONMENT:
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("DATABASE_URL", source_url)
     with pytest.raises(ValueError, match="local PostgreSQL"):
+        reset_command.local_database_url("isolated_review")
+
+
+@pytest.mark.parametrize("variable", reset_command.LIBPQ_ROUTING_ENVIRONMENT)
+def test_local_reset_refuses_ambient_libpq_routing(monkeypatch, variable):
+    for key in reset_command.LIBPQ_ROUTING_ENVIRONMENT:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://localhost/original")
+    monkeypatch.setenv(variable, "remote.example")
+
+    with pytest.raises(ValueError, match="ambient PostgreSQL routing"):
         reset_command.local_database_url("isolated_review")
 
 
@@ -302,3 +364,33 @@ def test_local_reset_confirmation_mismatch_never_reads_password(monkeypatch, cap
         ])
     assert exc.value.code == 2
     assert "no password changed" in capsys.readouterr().err
+
+
+def test_local_reset_aborts_when_getpass_cannot_disable_echo(monkeypatch, capsys):
+    monkeypatch.setattr(reset_command.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(
+        reset_command, "local_database_url",
+        lambda _: make_url("postgresql://localhost/isolated_review"),
+    )
+    monkeypatch.setattr("builtins.input", lambda _: "isolated_review/Admin")
+    prompts = []
+
+    def warn_and_return(prompt):
+        prompts.append(prompt)
+        warnings.warn("echo control unavailable", reset_command.getpass.GetPassWarning)
+        return "visible-password"
+
+    monkeypatch.setattr(reset_command.getpass, "getpass", warn_and_return)
+    monkeypatch.setattr(
+        reset_command, "create_engine",
+        lambda *_args, **_kwargs: pytest.fail(
+            "Database must not be opened when password input is visible",
+        ),
+    )
+    result = reset_command.main([
+        "--username", "Admin", "--database-name", "isolated_review",
+    ])
+
+    assert result == 1
+    assert len(prompts) == 1
+    assert "Secure password input is unavailable" in capsys.readouterr().err

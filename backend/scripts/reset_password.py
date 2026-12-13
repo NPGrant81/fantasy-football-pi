@@ -2,8 +2,10 @@
 
 import argparse
 import getpass
+import os
 import re
 import sys
+import warnings
 
 from pydantic import ValidationError
 from sqlalchemy import create_engine
@@ -15,10 +17,22 @@ from backend.db_config import load_backend_env_file, resolve_database_url
 from backend.schemas.password_reset import LocalPasswordResetIn
 
 
+LIBPQ_ROUTING_ENVIRONMENT = (
+    "PGHOST",
+    "PGHOSTADDR",
+    "PGPORT",
+    "PGSERVICE",
+    "PGSERVICEFILE",
+    "PGSYSCONFDIR",
+)
+
+
 def local_database_url(database_name: str) -> URL:
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", database_name):
         raise ValueError("Database name must contain only letters, digits and underscores")
     load_backend_env_file()
+    if any(os.environ.get(key) for key in LIBPQ_ROUTING_ENVIRONMENT):
+        raise ValueError("Password recovery refuses ambient PostgreSQL routing settings")
     url = make_url(resolve_database_url(
         require_explicit=True, context="local password reset",
     ))
@@ -48,11 +62,18 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if input(f"Type {confirmation} to confirm: ") != confirmation:
             parser.error("Confirmation did not match; no password changed")
-        password = getpass.getpass("New password (8+ characters, at most 72 UTF-8 bytes): ")
-        if getpass.getpass("Confirm new password: ") != password:
-            parser.error("Passwords did not match; no password changed")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            password = getpass.getpass(
+                "New password (8+ characters, at most 72 UTF-8 bytes): ",
+            )
+            if getpass.getpass("Confirm new password: ") != password:
+                parser.error("Passwords did not match; no password changed")
     except (EOFError, KeyboardInterrupt):
         print("\nCancelled; no password changed.")
+        return 1
+    except getpass.GetPassWarning:
+        print("Secure password input is unavailable; no password changed.", file=sys.stderr)
         return 1
 
     try:

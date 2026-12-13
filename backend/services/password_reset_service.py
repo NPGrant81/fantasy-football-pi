@@ -16,7 +16,7 @@ from sqlalchemy import and_, func
 from sqlalchemy.exc import SQLAlchemyError
 import importlib
 from backend.core import security
-from backend.models import AdminAuditLog
+from backend.models import AdminAuditLog, RefreshToken
 from backend.schemas.password_reset import LocalPasswordResetIn
 
 
@@ -29,6 +29,7 @@ except ImportError:
     models = importlib.import_module("backend.models")
     User = models.User
     PasswordResetToken = models.PasswordResetToken
+    RefreshToken = models.RefreshToken
 
 
 def reset_password_by_local_operator(
@@ -220,6 +221,60 @@ def validate_and_use_reset_token(
         raise ValueError("Token already used")
 
     raise ValueError("Token not found")
+
+
+def confirm_password_reset_by_token(
+    db: Session,
+    token: str,
+    new_password: str,
+) -> User:
+    """Redeem a reset token and change the password under the user-row lock."""
+    token_hash = hash_reset_token(token)
+    candidate = db.query(PasswordResetToken).filter(
+        PasswordResetToken.token_hash == token_hash,
+    ).first()
+    if candidate is None:
+        raise ValueError("Token not found")
+
+    user = db.query(User).filter(
+        User.id == candidate.user_id,
+    ).with_for_update().one_or_none()
+    if user is None:
+        raise ValueError("User not found")
+
+    reset_token = db.query(PasswordResetToken).filter(
+        PasswordResetToken.user_id == user.id,
+        PasswordResetToken.token_hash == token_hash,
+    ).with_for_update().populate_existing().one_or_none()
+    if reset_token is None:
+        raise ValueError("Token not found")
+    if reset_token.used_at is not None:
+        raise ValueError("Token already used")
+
+    now = datetime.now(timezone.utc)
+    expires_at = reset_token.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at < now:
+        raise ValueError("Token expired")
+
+    try:
+        reset_token.used_at = now
+        user.hashed_password = security.get_password_hash(new_password)
+        db.query(RefreshToken).filter(
+            RefreshToken.user_id == user.id,
+            RefreshToken.revoked_at.is_(None),
+        ).update(
+            {RefreshToken.revoked_at: now},
+            synchronize_session=False,
+        )
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        logger.error("Password reset confirmation failed for user_id=%s", user.id)
+        raise
+
+    return user
 
 
 def cleanup_expired_reset_tokens(db: Session) -> int:
