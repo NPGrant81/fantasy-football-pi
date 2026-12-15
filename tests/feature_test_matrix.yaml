@@ -34,6 +34,9 @@ lanes:
       - file: backend/tests/test_auth_cookie_csrf.py
         domain: auth
         status: active
+      - file: backend/tests/test_password_recovery_concurrency.py
+        domain: auth
+        status: active
       - file: backend/tests/test_divisions_router.py
         domain: divisions
         status: active

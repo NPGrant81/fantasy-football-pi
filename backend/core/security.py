@@ -300,6 +300,7 @@ def create_refresh_token_record(
     refresh_token: str,
     expires_at: datetime,
     rotated_from_token_hash: str = None,
+    commit: bool = True,
 ) -> models.RefreshToken:
     """Create a new refresh token record with optional rotation chain tracking."""
     token_hash = _hash_token(refresh_token)
@@ -310,8 +311,9 @@ def create_refresh_token_record(
         rotated_from_token_hash=rotated_from_token_hash,
     )
     db.add(record)
-    db.commit()
-    db.refresh(record)
+    if commit:
+        db.commit()
+        db.refresh(record)
     return record
 
 
