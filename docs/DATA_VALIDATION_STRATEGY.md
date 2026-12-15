@@ -23,6 +23,16 @@ This document defines the layered validation approach for Issue #76.
   - `validate_trade_proposal_dynamic_rules` (Cerberus when available, deterministic fallback otherwise)
   - `serialize_ledger_entries` (Marshmallow when available, deterministic fallback otherwise)
 
+- `backend/schemas/password_reset.py`
+  - Local operator recovery validates the username and password before mutation.
+    Passwords use `SecretStr`, preserve whitespace, require at least eight
+    characters, and cannot exceed bcrypt's 72-byte UTF-8 limit.
+
+- `backend/services/password_reset_service.py`
+  - Local recovery rejects historical accounts and commits the password,
+    refresh-session revocation, unused reset-link removal, and operator audit
+    together.
+
 - `backend/services/waiver_service.py`
   - Waiver claims now execute boundary + dynamic validation before transactional logic.
 

@@ -171,9 +171,27 @@ def login_for_access_token(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    verified_hash = user.hashed_password
+    security.prune_expired_revoked_tokens(db)
+
+    # Recovery and session issuance share the same user-row lock.
+    user = db.query(models.User).filter(
+        models.User.id == user.id,
+    ).with_for_update().populate_existing().first()
+    if not user or (
+        user.hashed_password != verified_hash
+        and not security.verify_password(form_data.password, user.hashed_password)
+    ):
+        _record_failed_attempt(attempt_key)
+        logger.warning("Failed login attempt for user=%s ip=%s", form_data.username, client_ip)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect username or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     _clear_failed_attempts(attempt_key)
     logger.info("Successful login user_id=%s username=%s ip=%s", user.id, user.username, client_ip)
-    security.prune_expired_revoked_tokens(db)
 
     # 2.2.1 TOKEN GEN: Create JWT Access Token
     access_token_expires = timedelta(minutes=security.ACCESS_TOKEN_EXPIRE_MINUTES)
@@ -218,7 +236,25 @@ def refresh_access_token(
     if not refresh_token:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token missing")
 
-    token_record = security.get_refresh_token_record(db, refresh_token)
+    initial_record = security.get_refresh_token_record(db, refresh_token)
+    if initial_record is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
+
+    user = db.query(models.User).filter(
+        models.User.id == initial_record.user_id,
+    ).with_for_update().first()
+    if user is None:
+        token_record = security.get_refresh_token_record(db, refresh_token)
+        if token_record is not None:
+            token_record.revoked_at = datetime.now(timezone.utc)
+            db.commit()
+        _clear_auth_cookies(response)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User no longer exists")
+
+    token_hash = security.hash_refresh_token(refresh_token)
+    token_record = db.query(models.RefreshToken).filter(
+        models.RefreshToken.token_hash == token_hash,
+    ).with_for_update().populate_existing().first()
     if token_record is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
 
@@ -238,16 +274,8 @@ def refresh_access_token(
         _clear_auth_cookies(response)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token expired")
 
-    user = db.query(models.User).filter(models.User.id == token_record.user_id).first()
-    if user is None:
-        token_record.revoked_at = now
-        db.commit()
-        _clear_auth_cookies(response)
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User no longer exists")
-
     rotated_from = token_record.token_hash
     token_record.revoked_at = now
-    db.commit()
 
     access_token_expires = timedelta(minutes=security.ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token = security.create_access_token(
@@ -263,7 +291,9 @@ def refresh_access_token(
         refresh_token=new_refresh_token,
         expires_at=refresh_expires_at,
         rotated_from_token_hash=rotated_from,
+        commit=False,
     )
+    db.commit()
 
     if USE_COOKIE_AUTH:
         _set_auth_cookies(response, request, access_token)
@@ -423,35 +453,16 @@ def confirm_password_reset(
             detail="Password must be at least 8 characters long",
         )
     
-    # Find token in database
-    token_hash = password_reset_service.hash_reset_token(token)
-    reset_token = db.query(models.PasswordResetToken).filter(
-        models.PasswordResetToken.token_hash == token_hash
-    ).first()
-    
-    if not reset_token:
-        logger.warning("Invalid password reset token attempted from ip=%s", client_ip)
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired reset token",
-        )
-    
-    # Validate token
     try:
-        password_reset_service.validate_and_use_reset_token(
-            db, reset_token.user_id, token
+        user = password_reset_service.confirm_password_reset_by_token(
+            db, token, new_password,
         )
     except ValueError as e:
-        logger.warning("Invalid reset token usage for user_id=%s: %s", reset_token.user_id, e)
+        logger.warning("Invalid password reset token attempt from ip=%s: %s", client_ip, e)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid or expired reset token",
         )
-    
-    # Update user password
-    user = reset_token.user
-    user.hashed_password = security.get_password_hash(new_password)
-    db.commit()
     
     logger.info(
         "Password reset confirmed for user_id=%s email=%s ip=%s",

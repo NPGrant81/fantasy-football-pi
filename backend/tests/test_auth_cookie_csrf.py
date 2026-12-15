@@ -49,11 +49,16 @@ def override_dependencies(api_db):
 
 
 def test_login_sets_auth_and_csrf_cookies(client, api_db, monkeypatch):
+    verified_hashes = []
+
+    def verify_password(plain_password, hashed_password):
+        verified_hashes.append(hashed_password)
+        return plain_password == "secret" and hashed_password == "test-hash"
+
     monkeypatch.setattr(
         security,
         "verify_password",
-        lambda plain_password, hashed_password: plain_password == "secret"
-        and hashed_password == "test-hash",
+        verify_password,
     )
 
     user = models.User(
@@ -72,6 +77,7 @@ def test_login_sets_auth_and_csrf_cookies(client, api_db, monkeypatch):
     )
 
     assert response.status_code == 200
+    assert verified_hashes == ["test-hash"]
     assert "ffpi_access_token" in response.cookies
     assert "ffpi_csrf_token" in response.cookies
     assert "ffpi_refresh_token" in response.cookies
@@ -79,6 +85,42 @@ def test_login_sets_auth_and_csrf_cookies(client, api_db, monkeypatch):
     me = client.get("/auth/me")
     assert me.status_code == 200
     assert me.json()["username"] == "cookie-user"
+
+
+@pytest.mark.parametrize("new_hash_valid", [False, True])
+def test_login_rechecks_changed_password_before_issuing_tokens(client, api_db, monkeypatch, new_hash_valid):
+    user = models.User(username="changed-password-user", hashed_password="old-hash")
+    api_db.add(user)
+    api_db.commit()
+    verified_hashes = []
+
+    def verify_password(plain_password, hashed_password):
+        verified_hashes.append(hashed_password)
+        return plain_password == "secret" and (
+            hashed_password == "old-hash" or (new_hash_valid and hashed_password == "new-hash")
+        )
+
+    def change_password(db):
+        db.query(models.User).filter_by(id=user.id).update(
+            {models.User.hashed_password: "new-hash"}, synchronize_session=False,
+        )
+        db.commit()
+
+    monkeypatch.setattr(security, "verify_password", verify_password)
+    monkeypatch.setattr(security, "prune_expired_revoked_tokens", change_password)
+    response = client.post(
+        "/auth/token",
+        data={"username": user.username, "password": "secret"},
+    )
+
+    assert verified_hashes == ["old-hash", "new-hash"]
+    if new_hash_valid:
+        assert response.status_code == 200
+        assert "ffpi_refresh_token" in response.cookies
+    else:
+        assert response.status_code == 401
+        assert "ffpi_refresh_token" not in response.cookies
+        assert api_db.query(models.RefreshToken).filter_by(user_id=user.id).count() == 0
 
 
 def test_login_username_match_is_case_insensitive(client, api_db, monkeypatch):
@@ -348,9 +390,19 @@ def test_refresh_rotates_refresh_token_and_issues_new_access_token(client, api_d
     assert old_refresh_token
     assert csrf_token
 
+    commit_count = 0
+    original_commit = api_db.commit
+
+    def count_commit():
+        nonlocal commit_count
+        commit_count += 1
+        original_commit()
+
+    monkeypatch.setattr(api_db, "commit", count_commit)
     refresh = client.post("/auth/refresh", headers={"X-CSRF-Token": csrf_token})
     assert refresh.status_code == 200
     assert refresh.json().get("access_token")
+    assert commit_count == 1
 
     new_refresh_token = refresh.cookies.get("ffpi_refresh_token")
     assert new_refresh_token
