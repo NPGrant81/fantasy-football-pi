@@ -49,12 +49,63 @@ def test_collects_cross_year_history_without_selecting_or_approving_mapping(tmp_
     assert row["suggested_canonical_player_id"] == row["decision"] == ""
     assert row["approved"] == "no"
     assert row["same_id_history"][0]["source_line"] == 2
+    assert row["same_id_history"][0]["source_line_end"] == 2
+    assert row["review_source_line"] == 2
+    assert row["review_source_line_end"] == 2
     assert report["sources"][0]["sha256"]
     write_reports(report, tmp_path / "output")
     assert review.read_bytes() == original
     assert (tmp_path / "output" / "evidence.json").exists()
     with pytest.raises(FileExistsError):
         write_reports(report, tmp_path / "output")
+
+
+def test_accepts_metadata_only_empty_snapshot_when_other_year_has_data(tmp_path):
+    review = _review(tmp_path)
+    empty_snapshot = tmp_path / "players" / "2003.csv"
+    empty_snapshot.parent.mkdir(parents=True, exist_ok=True)
+    empty_snapshot.write_text(
+        "season,league_id,source_system,source_endpoint,extracted_at_utc\n",
+        encoding="utf-8",
+    )
+    _write(tmp_path / "players" / "2004.csv", [_player(2004)])
+
+    report = analyze_history(
+        review_path=review, input_root=tmp_path, start_year=2003, end_year=2004,
+    )
+
+    assert report["empty_years"] == [2003]
+    assert report["sources"][0]["rows"] == 0
+    assert report["rows"][0]["research_status"] == "no_cross_year_evidence"
+
+
+def test_reports_physical_line_spans_for_blank_lines_and_multiline_csv(tmp_path):
+    review = _review(tmp_path)
+    review_text = review.read_text(encoding="utf-8")
+    review_text = review_text.replace("Lewis, Jermaine", "Lewis,\nJermaine")
+    review.write_text(review_text.replace("\n", "\n\n", 1), encoding="utf-8")
+    player = _player(2003, name="Lewis,\nJermaine", team="JAC")
+    _write(tmp_path / "players" / "2003.csv", [player])
+    source = tmp_path / "players" / "2003.csv"
+    source_text = source.read_text(encoding="utf-8")
+    source.write_text(source_text.replace("\n", "\n\n", 1), encoding="utf-8")
+
+    report = analyze_history(
+        review_path=review, input_root=tmp_path, start_year=2003, end_year=2003,
+    )
+    row = report["rows"][0]
+
+    assert row["review_source_line"] == 3
+    assert row["review_source_line_end"] == 4
+    assert row["same_id_history"][0]["source_line"] == 3
+    assert row["same_id_history"][0]["source_line_end"] == 4
+    assert row["research_status"] == "team_history_available"
+    output = tmp_path / "output"
+    write_reports(report, output)
+    with (output / "review.csv").open(encoding="utf-8", newline="") as handle:
+        exported_row = next(csv.DictReader(handle))
+    assert exported_row["review_source_line"] == "3"
+    assert exported_row["review_source_line_end"] == "4"
 
 
 def test_flags_same_id_conflicts_and_escapes_html(tmp_path):
@@ -99,4 +150,20 @@ def test_rejects_mismatched_seasons_and_malformed_sources(tmp_path):
     with pytest.raises(ValueError, match="missing columns"):
         analyze_history(
             review_path=review, input_root=tmp_path, start_year=2003, end_year=2005,
+        )
+
+
+def test_rejects_metadata_only_header_when_snapshot_has_rows(tmp_path):
+    review = _review(tmp_path)
+    snapshot = tmp_path / "players" / "2003.csv"
+    snapshot.parent.mkdir(parents=True, exist_ok=True)
+    snapshot.write_text(
+        "season,league_id,source_system,source_endpoint,extracted_at_utc\n"
+        "2003,1,mfl,players,2026-10-07T00:00:00Z\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="missing columns"):
+        analyze_history(
+            review_path=review, input_root=tmp_path, start_year=2003, end_year=2003,
         )

@@ -18,19 +18,40 @@ REVIEW_FIELDS = {
     "candidate_player_ids", "canonical_player_id", "decision", "approved",
 }
 PLAYER_FIELDS = {"season", "player_mfl_id", "player_name", "position", "nfl_team"}
+EMPTY_EXPORT_FIELDS = [
+    "season", "league_id", "source_system", "source_endpoint", "extracted_at_utc",
+]
 
 
-def _read_rows(path: Path, required: set[str]) -> list[dict[str, str]]:
+def _read_rows(
+    path: Path, required: set[str], *, allow_empty_export: bool = False,
+) -> list[tuple[int, int, dict[str, str]]]:
     with path.open(encoding="utf-8-sig", newline="") as handle:
-        reader = csv.DictReader(handle)
-        missing = required - set(reader.fieldnames or [])
-        if missing:
-            raise ValueError(f"{path}: missing columns {sorted(missing)}")
+        reader = csv.reader(handle)
+        fieldnames = next(reader, None)
+        if fieldnames is None:
+            raise ValueError(f"{path}: missing CSV header")
         rows = []
-        for line, row in enumerate(reader, 2):
-            if None in row or any(value is None for value in row.values()):
-                raise ValueError(f"{path}:{line}: malformed CSV row")
-            rows.append(row)
+        while True:
+            line_start = reader.line_num + 1
+            try:
+                values = next(reader)
+            except StopIteration:
+                break
+            line_end = reader.line_num
+            if not values:
+                continue
+            if len(values) != len(fieldnames):
+                raise ValueError(
+                    f"{path}:{line_start}-{line_end}: malformed CSV row"
+                )
+            rows.append((line_start, line_end, dict(zip(fieldnames, values))))
+
+        missing = required - set(fieldnames)
+        if missing and not (
+            allow_empty_export and not rows and fieldnames == EMPTY_EXPORT_FIELDS
+        ):
+            raise ValueError(f"{path}: missing columns {sorted(missing)}")
         return rows
 
 
@@ -62,24 +83,28 @@ def analyze_history(
         if not path.exists():
             missing_years.append(year)
             continue
-        player_rows = _read_rows(path, PLAYER_FIELDS)
+        player_rows = _read_rows(path, PLAYER_FIELDS, allow_empty_export=True)
         if not player_rows:
             empty_years.append(year)
         sources.append({
             "path": str(path.resolve()), "season": year, "rows": len(player_rows),
             "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         })
-        for line, row in enumerate(player_rows, 2):
+        for line_start, line_end, row in player_rows:
             if row["season"].strip() != str(year):
-                raise ValueError(f"{path}:{line}: season does not match filename")
+                raise ValueError(
+                    f"{path}:{line_start}-{line_end}: season does not match filename"
+                )
             if not row["player_name"].strip() or not row["position"].strip():
-                raise ValueError(f"{path}:{line}: missing player name or position")
+                raise ValueError(
+                    f"{path}:{line_start}-{line_end}: missing player name or position"
+                )
             source_id = _id(row["player_mfl_id"])
             observation = {
                 "season": year, "mfl_player_id": row["player_mfl_id"],
                 "player_name": row["player_name"], "position": row["position"],
                 "nfl_team": row["nfl_team"], "source_path": str(path.resolve()),
-                "source_line": line,
+                "source_line": line_start, "source_line_end": line_end,
             }
             observations[source_id].append(observation)
             by_identity[_identity(row["player_name"], row["position"])].add(source_id)
@@ -88,15 +113,19 @@ def analyze_history(
 
     results = []
     seen = set()
-    for line, row in enumerate(reviews, 2):
+    for line_start, line_end, row in reviews:
         season = int(row["season"])
         source_id = _id(row["mfl_player_id"])
         key = (season, source_id)
         if key in seen:
-            raise ValueError(f"{review_path}:{line}: duplicate season/MFL ID")
+            raise ValueError(
+                f"{review_path}:{line_start}-{line_end}: duplicate season/MFL ID"
+            )
         seen.add(key)
         if not row["player_name"].strip() or not row["position"].strip():
-            raise ValueError(f"{review_path}:{line}: missing player name or position")
+            raise ValueError(
+                f"{review_path}:{line_start}-{line_end}: missing player name or position"
+            )
         candidate_ids = row["candidate_player_ids"].split(";")
         for candidate in candidate_ids:
             _id(candidate)
@@ -130,7 +159,8 @@ def analyze_history(
             "cross_year_seasons": sorted({item["season"] for item in cross_year}),
             "cross_year_teams": teams, "same_id_history": history,
             "same_name_other_ids": peers, "conflicting_observations": conflicting,
-            "review_source_line": line,
+            "review_source_line": line_start,
+            "review_source_line_end": line_end,
             "suggested_canonical_player_id": "",
             "limitation": (
                 "MFL history is source evidence, not a canonical database mapping; "
@@ -153,8 +183,9 @@ def write_reports(report: dict[str, Any], output_dir: Path) -> None:
         json.dumps(report, indent=2) + "\n", encoding="utf-8",
     )
     fields = [
-        "season", "mfl_player_id", "player_name", "position", "candidate_player_ids",
-        "research_status", "cross_year_seasons", "cross_year_teams",
+        "review_source_line", "review_source_line_end", "season", "mfl_player_id",
+        "player_name", "position", "candidate_player_ids", "research_status",
+        "cross_year_seasons", "cross_year_teams",
         "canonical_player_id", "decision", "approved",
     ]
     with (output_dir / "review.csv").open("w", encoding="utf-8", newline="") as handle:
@@ -173,6 +204,7 @@ def write_reports(report: dict[str, Any], output_dir: Path) -> None:
         )
         evidence = html.escape(json.dumps({
             key: row[key] for key in (
+                "review_source_line", "review_source_line_end",
                 "candidate_player_ids", "same_id_history", "same_name_other_ids",
                 "conflicting_observations",
             )

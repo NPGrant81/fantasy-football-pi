@@ -46,9 +46,12 @@ python -m backend.scripts.analyze_mfl_identity_history `
 
 The output directory must not already exist. Open `review.html` for expandable
 per-player evidence, `review.csv` for the decision queue, or `evidence.json` for
-full observations, input hashes, and source file/line provenance. Missing and
-empty snapshots are reported explicitly. Same-ID name/position disagreements
-are flagged; same-name records with different MFL IDs remain distinct.
+full observations, input hashes, and source file/physical line-range provenance.
+Quoted multiline records retain their full line spans, and the decision queue
+includes the review-row span. Missing and empty snapshots are reported
+explicitly; metadata-only headers are accepted only for empty snapshots.
+Same-ID name/position disagreements are flagged; same-name records with
+different MFL IDs remain distinct.
 
 Cross-year teams are research hints, not identity proofs. `FA` is a status, not
 a canonical team. Absence from these snapshots does not justify exclusion.
