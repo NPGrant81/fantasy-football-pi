@@ -59,6 +59,8 @@ localhost connection does not by itself establish that the database is
 disposable; confirm the selected target before proceeding.
 The command refuses ambient libpq routing settings and aborts if the terminal
 cannot disable password echo.
+It prefers an exact username match; a case-insensitive match is accepted only
+when unique. If multiple accounts match, use the account's exact capitalization.
 
 The reset rejects historical accounts and records an operator audit entry.
 Password update, refresh-session revocation, and unused recovery-link removal

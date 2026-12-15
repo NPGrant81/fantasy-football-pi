@@ -255,6 +255,47 @@ def test_local_reset_changes_only_target_and_revokes_recovery(api_db, test_user)
     assert audit.target_id == str(test_user.id)
 
 
+@pytest.mark.parametrize("requested", ["Admin", "admin"])
+def test_local_reset_prefers_exact_case_distinct_username(api_db, requested):
+    users = [
+        models.User(username="Admin", hashed_password="unchanged-admin"),
+        models.User(username="admin", hashed_password="unchanged-lower"),
+    ]
+    api_db.add_all(users)
+    api_db.commit()
+    selected_id = next(user.id for user in users if user.username == requested)
+
+    result = password_reset_service.reset_password_by_local_operator(
+        api_db, LocalPasswordResetIn(username=requested, new_password="NewPassword123!"),
+    )
+    api_db.expire_all()
+
+    assert result == selected_id
+    for user in users:
+        if user.id == selected_id:
+            assert security.verify_password("NewPassword123!", user.hashed_password)
+        else:
+            expected_hash = "unchanged-lower" if requested == "Admin" else "unchanged-admin"
+            assert user.hashed_password == expected_hash
+    assert api_db.query(models.AdminAuditLog).one().target_id == str(selected_id)
+
+
+def test_local_reset_rejects_ambiguous_case_insensitive_username(api_db):
+    api_db.add_all([
+        models.User(username="Admin", hashed_password="admin-hash"),
+        models.User(username="admin", hashed_password="lower-hash"),
+    ])
+    api_db.commit()
+    with pytest.raises(ValueError, match="ambiguous"):
+        password_reset_service.reset_password_by_local_operator(
+            api_db, LocalPasswordResetIn(username="ADMIN", new_password="NewPassword123!"),
+        )
+    assert {user.hashed_password for user in api_db.query(models.User).all()} == {
+        "admin-hash", "lower-hash",
+    }
+    assert api_db.query(models.AdminAuditLog).count() == 0
+
+
 @pytest.mark.parametrize("username", ["missing-user", "hist_2004_0001"])
 def test_local_reset_rejects_missing_and_historical_accounts(api_db, username):
     if username.startswith("hist_"):

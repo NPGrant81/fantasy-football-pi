@@ -13,7 +13,7 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 from sqlalchemy import and_, func
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import MultipleResultsFound, SQLAlchemyError
 import importlib
 from backend.core import security
 from backend.models import AdminAuditLog, RefreshToken
@@ -37,8 +37,16 @@ def reset_password_by_local_operator(
 ) -> int:
     """Reset an account through a trusted local operator, not a public API."""
     user = db.query(User).filter(
-        func.lower(User.username) == payload.username.lower(),
+        User.username == payload.username,
     ).with_for_update().one_or_none()
+    if user is None:
+        try:
+            user = db.query(User).filter(
+                func.lower(User.username) == payload.username.lower(),
+            ).with_for_update().one_or_none()
+        except MultipleResultsFound as exc:
+            logger.warning("Local password reset rejected: ambiguous username")
+            raise ValueError("Account name is ambiguous; use exact capitalization") from exc
     if user is None:
         logger.warning("Local password reset rejected: account not found")
         raise ValueError("Account not found")

@@ -171,13 +171,17 @@ def login_for_access_token(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    verified_hash = user.hashed_password
     security.prune_expired_revoked_tokens(db)
 
     # Recovery and session issuance share the same user-row lock.
     user = db.query(models.User).filter(
         models.User.id == user.id,
     ).with_for_update().populate_existing().first()
-    if not user or not security.verify_password(form_data.password, user.hashed_password):
+    if not user or (
+        user.hashed_password != verified_hash
+        and not security.verify_password(form_data.password, user.hashed_password)
+    ):
         _record_failed_attempt(attempt_key)
         logger.warning("Failed login attempt for user=%s ip=%s", form_data.username, client_ip)
         raise HTTPException(
