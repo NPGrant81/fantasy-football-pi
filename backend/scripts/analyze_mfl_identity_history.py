@@ -27,8 +27,13 @@ def _read_rows(
     path: Path, required: set[str], *, allow_empty_export: bool = False,
 ) -> list[tuple[int, int, dict[str, str]]]:
     with path.open(encoding="utf-8-sig", newline="") as handle:
-        reader = csv.reader(handle)
-        fieldnames = next(reader, None)
+        reader = csv.reader(handle, strict=True)
+        try:
+            fieldnames = next(reader, None)
+        except csv.Error as exc:
+            raise ValueError(
+                f"{path}:{reader.line_num}: malformed CSV header: {exc}"
+            ) from exc
         if fieldnames is None:
             raise ValueError(f"{path}: missing CSV header")
         rows = []
@@ -38,6 +43,10 @@ def _read_rows(
                 values = next(reader)
             except StopIteration:
                 break
+            except csv.Error as exc:
+                raise ValueError(
+                    f"{path}:{reader.line_num}: malformed CSV: {exc}"
+                ) from exc
             line_end = reader.line_num
             if not values:
                 continue

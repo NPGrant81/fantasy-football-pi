@@ -167,3 +167,19 @@ def test_rejects_metadata_only_header_when_snapshot_has_rows(tmp_path):
         analyze_history(
             review_path=review, input_root=tmp_path, start_year=2003, end_year=2003,
         )
+
+
+def test_rejects_malformed_quoted_source_row(tmp_path):
+    review = _review(tmp_path)
+    snapshot = tmp_path / "players" / "2003.csv"
+    snapshot.parent.mkdir(parents=True, exist_ok=True)
+    snapshot.write_text(
+        "season,player_mfl_id,player_name,position,nfl_team\n"
+        '2003,12,"Lewis, Jermaine"junk,WR,JAC\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match=r"2003\.csv:2: malformed CSV"):
+        analyze_history(
+            review_path=review, input_root=tmp_path, start_year=2003, end_year=2003,
+        )
