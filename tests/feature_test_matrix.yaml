@@ -284,7 +284,7 @@ lanes:
         status: active
 
   etl:
-    description: ETL pipeline, MFL import/export, and data extraction tests
+    description: ETL pipeline, MFL import/export, data extraction, and feature-quality tests
     runner: .venv/bin/pytest etl/ backend/tests/test_analyze_mfl_identity_history.py backend/tests/test_apply_mfl_draft_backfill_sheet.py backend/tests/test_archive_mfl_*.py backend/tests/test_extract_mfl_*.py backend/tests/test_load_mfl_*.py backend/tests/test_mfl_*.py backend/tests/test_normalize_mfl_*.py backend/tests/test_prepare_mfl_*.py backend/tests/test_resolve_mfl_*.py backend/tests/test_restore_mfl_*.py backend/tests/test_stage_mfl_*.py
     files:
       - file: etl/test_etl_pipeline.py
@@ -374,11 +374,6 @@ lanes:
       - file: backend/tests/test_stage_mfl_html_for_import.py
         domain: etl
         status: active
-
-  etl:
-    description: ETL and feature-quality focused tests
-    runner: .venv/bin/pytest etl/
-    files:
       - file: etl/test_validation_framework.py
         domain: etl-validation
         status: active
